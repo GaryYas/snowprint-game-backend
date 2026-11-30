@@ -80,6 +80,7 @@ RFC 9457 problem details with a stable `code`, never stack traces:
 | 400 | `INVALID_PLAYER_ID`, `INVALID_IDEMPOTENCY_KEY`, `UNKNOWN_LEVEL`, `SCORE_OUT_OF_RANGE`, `INVALID_ARGUMENT` | Bad input (score must be `0..maxScore` of the level) |
 | 404 | `BATTLE_NOT_FOUND` | Unknown battle, or a battle of another player |
 | 409 | `BATTLE_ALREADY_COMPLETED` | Completed before with a different score |
+| 409 | `IDEMPOTENCY_KEY_REUSED` | The `Idempotency-Key` was already used to start a battle on another level |
 | 410 | `BATTLE_EXPIRED` | Completed later than the maximum battle duration (default 1 h) |
 | 429 | `DAILY_LIMIT_REACHED` | The level's daily start limit is reached |
 | 503 | `CONFIG_UNAVAILABLE`, `DATABASE_UNAVAILABLE` | A required dependency is down; the request is refused rather than guessed |
@@ -98,14 +99,19 @@ client ──► nginx :8080 ──┬──► game-backend-1 ─┐        (st
                                                     circuit breakers; global data cached in memory)
 ```
 
+Packages are organised by feature: open one package and the whole endpoint is there, from its
+controller through its service to its SQL.
+
 | Package (`game-backend`) | Responsibility |
 |---|---|
-| `api` | Controllers, uniform error responses |
-| `player` | `getPlayer` aggregation: our data first, then the other services in parallel |
-| `battle` | Start and complete battles: validation, short transactions, atomic SQL |
-| `leaderboard` | Delivery of daily totals to the Leaderboard: immediate send + background relay |
-| `external` | HTTP clients for the four services + Resilience4j protection |
-| `cache` | In-memory caches of other services' data, config snapshot |
+| `battle` | `startBattle`, `completeBattle`: controller, service, transactions (`BattleTransactions`), atomic SQL |
+| `player` | `getPlayer`: controller, aggregation of our data and the other services, player SQL |
+| `leaderboard` | Leaderboard client; delivery of daily totals: `LeaderboardScorePublisher` (right after commit), `LeaderboardOutboxRepository` and `LeaderboardOutboxRelay` (background retries) |
+| `config` | Config client, in-memory config with its Postgres snapshot |
+| `cache` | `RefreshingCache` (freshness rules) and the caches for news, top list and names |
+| `external` | News and Profile clients, `ResilientCaller` (timeouts, bulkhead, circuit breaker, retry), the shared HTTP client |
+| `api` | Uniform error responses |
+| `common` | Settings, game day, ids, `ApiException` |
 
 ### Data (Postgres, Flyway `V1__schema.sql`)
 
@@ -113,7 +119,7 @@ client ──► nginx :8080 ──┬──► game-backend-1 ─┐        (st
 |---|---|
 | `player` | Created on first contact; `last_active` |
 | `daily_level_starts` | Starts per player, level and UTC day (the daily limit) |
-| `battle` | `STARTED` / `COMPLETED`, score, the day it belongs to, optional idempotency key |
+| `battle` | `STARTED` / `COMPLETED`, score, the day it belongs to, the level's max score, optional idempotency key |
 | `daily_score` | Total per player and day, plus a `version` that increases with every change |
 | `leaderboard_sync` | Outbox-style "still to deliver" row per player and day |
 | `config_snapshot` | Last good config, used if the Config service is down after a restart |
@@ -130,21 +136,27 @@ Postgres's row lock:
 
 ```sql
 -- daily limit: no row comes back when the limit is reached → 429
-INSERT INTO daily_level_starts (player_id, level_id, day, count) VALUES (:p, :l, :d, 1)
+INSERT INTO daily_level_starts (player_id, level_id, day, count)
+SELECT :p, :l, :d, 1 WHERE :max > 0
 ON CONFLICT (player_id, level_id, day)
 DO UPDATE SET count = daily_level_starts.count + 1 WHERE daily_level_starts.count < :max
 RETURNING count;
 
 -- completion: of many parallel completions exactly one gets a row back
 UPDATE battle SET status = 'COMPLETED', score = :score, completed_at = :now
-WHERE id = :id AND player_id = :p AND status = 'STARTED' AND started_at > :now - maxDuration
+WHERE id = :id AND player_id = :p AND status = 'STARTED' AND started_at > :startedAfter
 RETURNING day, level_id;
 ```
 
-Hibernate/JPA maps the battle entity for reads; the writes are native SQL through `JdbcClient`, so
-there's no load-modify-save that could race. Transactions are short and contain no HTTP calls
-(the config is read before, the Leaderboard is called after commit), so a slow service never
-holds a database connection.
+**Data access is plain SQL through Spring's `JdbcClient`, without an ORM.** Almost every write
+here must be an atomic insert-or-update (`ON CONFLICT`) or a conditional update, which an ORM
+can't express without native SQL anyway; the usual ORM "load, check, save" would race. With plain
+SQL every statement is visible in its repository, rows map directly onto Java records, and
+`RETURNING` saves a round trip. The relay claims rows with `FOR UPDATE SKIP LOCKED`, so several
+instances never take the same rows.
+
+Transactions are short and contain no HTTP calls (the config is read before, the Leaderboard is
+called after commit), so a slow service never holds a database connection.
 
 Contention: these locks are per player (and level/day), so load from many players spreads over
 many rows and runs in parallel. Only one player hammering their own row would queue, and they
@@ -154,7 +166,8 @@ queue from holding connections.
 ### 2. Getting scores to the Leaderboard reliably
 
 `completeBattle` commits the battle, the new daily total and a `leaderboard_sync` row in **one
-transaction**, then calls the Leaderboard. If that call fails, the response says
+transaction**, then calls the Leaderboard, which answers with the player's new position (one call,
+so the position always includes the score just sent). If that call fails, the response says
 `"leaderboardUpdate": "PENDING"` and a relay (every second, on every instance,
 `FOR UPDATE SKIP LOCKED`) retries with exponential backoff until it succeeds. A score can't be
 lost between our database and the Leaderboard. Updates for days older than 2 days are abandoned
@@ -166,6 +179,10 @@ The start counts toward that day's limit, and the score toward that day's total 
 if the battle completes after midnight. Otherwise a player could start battles at 23:59 on
 yesterday's allowance and score them today. A battle expires after a configurable maximum duration
 (default 1 h, `410`), so old days can't keep changing.
+
+The level's maximum score is stored with the battle when it starts. Completing a battle therefore
+doesn't need the Config service at all, and a level changed or removed mid-battle can't change the
+rules of a battle already running.
 
 ### 4. Caching other services' data, with explicit freshness rules
 
@@ -198,11 +215,15 @@ be invalidated immediately instead (see next steps).
 - **Partial responses:** `getPlayer` waits at most 500 ms in total; each part that misses the
   deadline is listed in `degraded`. Display names are looked up as soon as their list arrives,
   so one slow service only degrades its own part.
+- **Virtual threads:** requests and the parallel external calls run on virtual threads
+  (`spring.threads.virtual.enabled: true`), using Spring Boot's shared executor. The design relies
+  on this setting: without it, that executor is a small thread pool and parallel calls would queue.
 
 ### 6. Client retries are safe
 
-- `startBattle` accepts an optional `Idempotency-Key`: the same key returns the same `battleId`
-  and counts once, even if the retries arrive in parallel.
+- `startBattle` accepts an optional `Idempotency-Key`: the same key returns the same battle (its
+  stored level and day) and counts once, even if the retries arrive in parallel. Reusing a key for
+  another level is refused (`409`).
 - Completing a battle again **with the same score** returns the original result (the first
   response may have been lost); a different score is a `409`.
 
@@ -216,7 +237,8 @@ upsert), so most requests don't write it at all.
 
 ## Changes to the given APIs
 
-**Leaderboard: `updateLeaderboardScore` takes `day` and `version`; the reads take `day`.**
+**Leaderboard: `updateLeaderboardScore` takes `day` and `version` and returns the player's new
+position; the reads take `day`.**
 
 The score we send is the player's total for one day, so the leaderboard is a daily one. The
 original call has no day: an update arriving after midnight (a battle started at 23:59, a retry
@@ -232,6 +254,10 @@ reorder.
 
 Without these parameters we would have to reject battles that cross midnight, drop late updates
 and serialize sends per player, and a delayed request could still overwrite a newer score.
+
+Returning the new position from the update saves a second call, and that second call could be
+answered from a ranking that doesn't yet include the score just sent (rankings are often computed
+asynchronously).
 
 **Battle endpoints use `POST`**, because they change state.
 

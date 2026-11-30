@@ -4,13 +4,13 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
 
-import com.snowprint.game.external.ExternalModels.NewsItem;
+import com.snowprint.game.external.NewsClient.NewsItem;
 
 /**
  * Aggregated player state returned by getPlayer. Parts that couldn't be loaded in time are
  * {@code null} and named in {@code degraded}; the rest is still returned.
  */
-public record PlayerView(String playerId, String displayName, Instant lastActive, List<LevelView> levels,
+public record GetPlayerResponse(String playerId, String displayName, Instant lastActive, List<LevelView> levels,
                          LeaderboardView leaderboard, List<NewsItem> news, List<String> degraded) {
 
     /** @param maxAttemptsPerDay null if the config is unavailable */

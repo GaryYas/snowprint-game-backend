@@ -25,9 +25,6 @@ import com.snowprint.mocks.leaderboard.LeaderboardStore.UpdateResult;
 @RestController
 class LeaderboardController {
 
-    record LeaderboardEntry(String playerId, long score) {
-    }
-
     private static final int MAX_RANGE = 100;
 
     private final LeaderboardStore store;
@@ -47,15 +44,13 @@ class LeaderboardController {
     }
 
     @GetMapping("/getLeaderboard/{startPosition}/{endPosition}")
-    List<LeaderboardEntry> range(@PathVariable int startPosition, @PathVariable int endPosition,
+    List<LeaderboardStore.Entry> range(@PathVariable int startPosition, @PathVariable int endPosition,
                                  @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate day) {
         faults.apply("leaderboard");
         if (startPosition < 1 || endPosition < startPosition || endPosition - startPosition >= MAX_RANGE) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid range");
         }
-        return store.range(dayOrToday(day), startPosition, endPosition).stream()
-                .map(e -> new LeaderboardEntry(e.playerId(), e.score()))
-                .toList();
+        return store.range(dayOrToday(day), startPosition, endPosition);
     }
 
     @PostMapping("/updateLeaderboardScore/{playerId}/score/{score}")

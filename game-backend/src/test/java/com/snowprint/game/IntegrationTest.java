@@ -8,12 +8,20 @@ import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
 
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
@@ -29,6 +37,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.github.tomakehurst.wiremock.WireMockServer;
 import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import com.snowprint.game.config.ConfigService;
 import com.snowprint.game.cache.ExternalDataCache;
 import com.snowprint.game.external.ResilientCaller;
 
@@ -36,7 +45,8 @@ import com.snowprint.game.external.ResilientCaller;
  * Base for integration tests: the real application against a real Postgres (Testcontainers,
  * the same database as production, because correctness relies on Postgres's atomic upserts and
  * row locks) and WireMock standing in for the four external services. Containers are started
- * once and shared by all test classes.
+ * once and shared by all test classes; the background relay is switched off, tests trigger it
+ * explicitly.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Import(IntegrationTest.TestBeans.class)
@@ -44,6 +54,7 @@ public abstract class IntegrationTest {
 
     protected static final Instant NOON = Instant.parse("2026-11-30T12:00:00Z");
 
+    @ServiceConnection
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:17-alpine");
     protected static final WireMockServer SERVICES =
             new WireMockServer(WireMockConfiguration.options().dynamicPort().globalTemplating(true));
@@ -55,9 +66,6 @@ public abstract class IntegrationTest {
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
-        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
-        registry.add("spring.datasource.username", POSTGRES::getUsername);
-        registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("game.external.leaderboard-url", SERVICES::baseUrl);
         registry.add("game.external.profile-url", SERVICES::baseUrl);
         registry.add("game.external.news-url", SERVICES::baseUrl);
@@ -83,6 +91,8 @@ public abstract class IntegrationTest {
     @Autowired
     private ExternalDataCache caches;
     @Autowired
+    private ConfigService configService;
+    @Autowired
     private ResilientCaller resilience;
 
     @BeforeEach
@@ -91,6 +101,7 @@ public abstract class IntegrationTest {
         stubDefaultServices();
         jdbc.sql("TRUNCATE player, daily_level_starts, battle, daily_score, leaderboard_sync, config_snapshot").update();
         caches.invalidateAll();
+        configService.invalidate();
         resilience.resetAll();
         clock.set(NOON);
     }
@@ -107,7 +118,7 @@ public abstract class IntegrationTest {
         SERVICES.stubFor(get(urlPathMatching("/getPlayerDisplayName/.+")).willReturn(okJson("""
                 {"playerId": "{{request.pathSegments.[1]}}", "displayName": "Name {{request.pathSegments.[1]}}"}""")));
         SERVICES.stubFor(post(urlPathMatching("/updateLeaderboardScore/.+")).willReturn(okJson("""
-                {"applied": true, "score": 0, "version": 1}""")));
+                {"applied": true, "score": 0, "version": 1, "position": 1}""")));
         SERVICES.stubFor(get(urlPathMatching("/getLeaderboardPosition/.+")).willReturn(notFound()));
         SERVICES.stubFor(get(urlPathMatching("/getLeaderboard/\\d+/\\d+")).willReturn(okJson("[]")));
     }
@@ -136,5 +147,28 @@ public abstract class IntegrationTest {
 
     protected ResponseEntity<JsonNode> getPlayer(String playerId) {
         return http.getForEntity("/getPlayer/{p}", JsonNode.class, playerId);
+    }
+
+    /** Runs {@code task} {@code count} times at the same moment and returns all results. */
+    protected static <T> List<T> inParallel(int count, Callable<T> task) throws Exception {
+        ExecutorService pool = Executors.newFixedThreadPool(count);
+        try {
+            CountDownLatch go = new CountDownLatch(1);
+            List<Future<T>> futures = new ArrayList<>();
+            for (int i = 0; i < count; i++) {
+                futures.add(pool.submit(() -> {
+                    go.await();
+                    return task.call();
+                }));
+            }
+            go.countDown();
+            List<T> results = new ArrayList<>();
+            for (Future<T> future : futures) {
+                results.add(future.get());
+            }
+            return results;
+        } finally {
+            pool.shutdownNow();
+        }
     }
 }

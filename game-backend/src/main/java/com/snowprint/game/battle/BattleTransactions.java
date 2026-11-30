@@ -4,6 +4,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
@@ -11,16 +12,14 @@ import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import com.snowprint.game.battle.BattleRepository.CompletedBattle;
+import com.snowprint.game.battle.BattleRepository.BattleRow;
 import com.snowprint.game.battle.BattleRepository.DailyTotal;
-import com.snowprint.game.battle.BattleResults.CompletionOutcome;
-import com.snowprint.game.battle.BattleResults.StartedBattle;
+import com.snowprint.game.battle.BattleRepository.KeyedBattle;
 import com.snowprint.game.common.ApiException;
 import com.snowprint.game.common.GameDay;
 import com.snowprint.game.common.GameProperties;
-import com.snowprint.game.external.ExternalModels.GameConfig;
-import com.snowprint.game.external.ExternalModels.LevelConfig;
-import com.snowprint.game.leaderboard.LeaderboardSyncRepository;
+import com.snowprint.game.config.LevelConfig;
+import com.snowprint.game.leaderboard.LeaderboardOutboxRepository;
 import com.snowprint.game.player.PlayerRepository;
 
 /**
@@ -32,37 +31,47 @@ import com.snowprint.game.player.PlayerRepository;
 @Service
 class BattleTransactions {
 
+    /** The day's total after a completion (also for a repeated completion of the same battle). */
+    record CompletionOutcome(LocalDate day, long total, long version) {
+    }
+
     private final BattleRepository battles;
-    private final BattleReadRepository battleReads;
     private final PlayerRepository players;
-    private final LeaderboardSyncRepository syncs;
+    private final LeaderboardOutboxRepository syncs;
     private final Clock clock;
     private final Duration maxDuration;
-    private final Duration lastActiveThrottle;
 
-    BattleTransactions(BattleRepository battles, BattleReadRepository battleReads, PlayerRepository players,
-                       LeaderboardSyncRepository syncs, Clock clock, GameProperties properties) {
+    BattleTransactions(BattleRepository battles, PlayerRepository players,
+                       LeaderboardOutboxRepository syncs, Clock clock, GameProperties properties) {
         this.battles = battles;
-        this.battleReads = battleReads;
         this.players = players;
         this.syncs = syncs;
         this.clock = clock;
         this.maxDuration = properties.battle().maxDuration();
-        this.lastActiveThrottle = properties.player().lastActiveThrottle();
     }
 
+    /**
+     * Inserts the battle first: if the Idempotency-Key was already used, the earlier battle is
+     * returned and nothing is counted. Otherwise the start is counted; at the daily limit the
+     * 429 rolls back the inserted battle too.
+     */
     @Transactional
-    public StartedBattle start(String playerId, LevelConfig level, String idempotencyKey) {
+    public StartBattleResponse start(String playerId, LevelConfig level, String idempotencyKey) {
         Instant now = clock.instant();
         LocalDate day = GameDay.of(now);
-        players.touch(playerId, now, now.minus(lastActiveThrottle));
+        players.touch(playerId, now);
 
-        if (idempotencyKey != null) {
-            Optional<UUID> existing = battles.findByIdempotencyKey(playerId, idempotencyKey);
-            if (existing.isPresent()) {
-                return new StartedBattle(existing.get(), level.id(), day,
-                        battles.startsOn(playerId, level.id(), day), level.maxAttemptsPerDay());
+        UUID battleId = UUID.randomUUID();
+        if (!battles.insertStarted(battleId, playerId, level.id(), level.maxScore(), day, idempotencyKey, now)) {
+            // The key was used before: answer with that battle, as it was stored.
+            KeyedBattle existing = battles.findByIdempotencyKey(playerId, idempotencyKey).orElseThrow();
+            if (existing.levelId() != level.id()) {
+                throw ApiException.conflict("IDEMPOTENCY_KEY_REUSED",
+                        "this Idempotency-Key was already used to start a battle on level " + existing.levelId());
             }
+            int startedThatDay = players.startsOn(playerId, existing.day()).getOrDefault(existing.levelId(), 0);
+            return new StartBattleResponse(existing.id(), existing.levelId(), existing.day(), startedThatDay,
+                    level.maxAttemptsPerDay());
         }
 
         OptionalInt count = battles.incrementStartsIfBelow(playerId, level.id(), day, level.maxAttemptsPerDay());
@@ -70,58 +79,41 @@ class BattleTransactions {
             throw ApiException.tooManyRequests("DAILY_LIMIT_REACHED", "level " + level.id()
                     + " can be started at most " + level.maxAttemptsPerDay() + " times per day");
         }
-        UUID battleId = UUID.randomUUID();
-        battles.insertStarted(battleId, playerId, level.id(), day, idempotencyKey, now);
-        return new StartedBattle(battleId, level.id(), day, count.getAsInt(), level.maxAttemptsPerDay());
-    }
-
-    @Transactional(readOnly = true)
-    public Optional<StartedBattle> findByIdempotencyKey(String playerId, String idempotencyKey, LevelConfig level) {
-        LocalDate day = GameDay.of(clock.instant());
-        return battles.findByIdempotencyKey(playerId, idempotencyKey)
-                .map(id -> new StartedBattle(id, level.id(), day, battles.startsOn(playerId, level.id(), day),
-                        level.maxAttemptsPerDay()));
+        return new StartBattleResponse(battleId, level.id(), day, count.getAsInt(), level.maxAttemptsPerDay());
     }
 
     /**
      * Completes the battle and adds its score to the total of the day the battle STARTED, and
-     * records the new total for delivery to the Leaderboard, all in one transaction.
+     * records the new total for delivery to the Leaderboard, all in one transaction. The score
+     * limit was stored with the battle, so no config is needed here.
      */
     @Transactional
-    public CompletionOutcome complete(String playerId, UUID battleId, int score, GameConfig config) {
+    public CompletionOutcome complete(String playerId, UUID battleId, int score) {
         Instant now = clock.instant();
-        players.touch(playerId, now, now.minus(lastActiveThrottle));
+        players.touch(playerId, now);
 
-        Optional<CompletedBattle> completed = battles.complete(battleId, playerId, score, now, now.minus(maxDuration));
-        if (completed.isEmpty()) {
-            return explainRefusal(playerId, battleId, score);
+        Optional<LocalDate> day = battles.complete(battleId, playerId, score, now, now.minus(maxDuration));
+        if (day.isEmpty()) {
+            return replayOrRefuse(playerId, battleId, score);
         }
-
-        CompletedBattle battle = completed.get();
-        LevelConfig level = config.level(battle.levelId()).orElseThrow(() ->
-                ApiException.badRequest("UNKNOWN_LEVEL", "level " + battle.levelId() + " no longer exists"));
-        if (score > level.maxScore()) {
-            // Exception → rollback: the battle stays STARTED and can be completed with a valid score.
-            throw ApiException.badRequest("SCORE_OUT_OF_RANGE",
-                    "score must be between 0 and " + level.maxScore() + " for level " + level.id());
-        }
-
-        DailyTotal total = battles.addToDailyTotal(playerId, battle.day(), score);
-        syncs.upsertPending(playerId, battle.day(), total.total(), total.version(), now);
-        return new CompletionOutcome(battle.day(), total.total(), total.version(), false);
+        DailyTotal total = battles.addToDailyTotal(playerId, day.get(), score);
+        syncs.upsertPending(playerId, day.get(), total.total(), total.version(), now);
+        return new CompletionOutcome(day.get(), total.total(), total.version());
     }
 
-    private CompletionOutcome explainRefusal(String playerId, UUID battleId, int score) {
-        BattleEntity battle = battleReads.findById(battleId)
-                .filter(b -> b.playerId().equals(playerId))
+    /** A retry of a completion that already succeeded gets the same answer; anything else is refused. */
+    private CompletionOutcome replayOrRefuse(String playerId, UUID battleId, int score) {
+        BattleRow battle = battles.find(battleId, playerId)
                 .orElseThrow(() -> ApiException.notFound("BATTLE_NOT_FOUND", "battle not found"));
-        if (battle.status() == BattleEntity.Status.COMPLETED) {
-            if (battle.score() != null && battle.score() == score) {
-                // A retry of a completion that already succeeded: answer like the first time.
-                DailyTotal total = battles.dailyTotal(playerId, battle.day()).orElse(new DailyTotal(score, 0));
-                return new CompletionOutcome(battle.day(), total.total(), total.version(), true);
+        if (battle.completed()) {
+            if (Objects.equals(battle.score(), score)) {
+                DailyTotal total = battles.dailyTotal(playerId, battle.day()).orElseThrow();
+                return new CompletionOutcome(battle.day(), total.total(), total.version());
             }
             throw ApiException.conflict("BATTLE_ALREADY_COMPLETED", "battle was already completed with another score");
+        }
+        if (score > battle.maxScore()) {
+            throw ApiException.badRequest("SCORE_OUT_OF_RANGE", "score must be between 0 and " + battle.maxScore());
         }
         throw ApiException.gone("BATTLE_EXPIRED", "battle must be completed within " + maxDuration.toMinutes()
                 + " minutes of its start");

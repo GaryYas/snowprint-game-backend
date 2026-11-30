@@ -13,6 +13,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.util.List;
 import java.util.UUID;
 
@@ -22,17 +23,23 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.snowprint.game.leaderboard.LeaderboardSyncRelay;
+import com.snowprint.game.config.ConfigService;
+import com.snowprint.game.leaderboard.LeaderboardOutboxRelay;
+import com.snowprint.game.leaderboard.LeaderboardOutboxRepository;
 
 class CompleteBattleIT extends IntegrationTest {
 
     @Autowired
-    private LeaderboardSyncRelay relay;
+    private LeaderboardOutboxRelay relay;
+    @Autowired
+    private LeaderboardOutboxRepository syncs;
+    @Autowired
+    private ConfigService configService;
 
     @Test
     void completesAndSendsTheDailyTotalWithDayAndVersion() {
-        SERVICES.stubFor(get(urlPathEqualTo("/getLeaderboardPosition/p1"))
-                .willReturn(okJson("{\"playerId\": \"p1\", \"position\": 4, \"score\": 420}")));
+        SERVICES.stubFor(post(urlPathEqualTo("/updateLeaderboardScore/p1/score/420"))
+                .willReturn(okJson("{\"applied\": true, \"score\": 420, \"version\": 1, \"position\": 4}")));
         String battleId = startedBattleId("p1", 1);
 
         ResponseEntity<JsonNode> response = completeBattle("p1", battleId, 420);
@@ -60,7 +67,7 @@ class CompleteBattleIT extends IntegrationTest {
     void parallelCompletionsOfOneBattleCountTheScoreOnce() throws Exception {
         String battleId = startedBattleId("p1", 1);
 
-        List<Integer> statuses = StartBattleIT.inParallel(10, () -> completeBattle("p1", battleId, 500).getStatusCode().value());
+        List<Integer> statuses = inParallel(10, () -> completeBattle("p1", battleId, 500).getStatusCode().value());
 
         // The first completes it; the others are retries with the same score and get the same answer.
         assertThat(statuses).containsOnly(200);
@@ -144,13 +151,39 @@ class CompleteBattleIT extends IntegrationTest {
 
         // The Leaderboard recovers; the relay picks the row up once its retry time has come.
         SERVICES.stubFor(post(urlPathMatching("/updateLeaderboardScore/.+")).willReturn(okJson("""
-                {"applied": true, "score": 700, "version": 1}""")));
+                {"applied": true, "score": 700, "version": 1, "position": 1}""")));
         clock.advance(Duration.ofSeconds(2));
 
         assertThat(relay.runOnce()).isEqualTo(1);
         assertThat(syncedVersion("p1")).isEqualTo(1);
         SERVICES.verify(moreThanOrExactly(2), postRequestedFor(urlPathEqualTo("/updateLeaderboardScore/p1/score/700"))
                 .withQueryParam("version", equalTo("1")));
+    }
+
+    @Test
+    void completingABattleDoesNotNeedTheConfigService() {
+        String battleId = startedBattleId("p1", 1);          // the level's max score is stored now
+        configService.invalidate();
+        jdbc.sql("TRUNCATE config_snapshot").update();
+        SERVICES.stubFor(get(urlPathEqualTo("/getConfig")).willReturn(serviceUnavailable()));
+
+        ResponseEntity<JsonNode> response = completeBattle("p1", battleId, 900);
+
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody().get("dailyScore").asLong()).isEqualTo(900);
+    }
+
+    @Test
+    void aFailedOlderVersionDoesNotDelayANewerOne() {
+        Instant now = NOON;
+        jdbc.sql("INSERT INTO player (id, created_at, last_active) VALUES ('p1', now(), now())").update();
+        syncs.upsertPending("p1", LocalDate.of(2026, 11, 30), 300, 1, now);
+        syncs.upsertPending("p1", LocalDate.of(2026, 11, 30), 450, 2, now);   // newer total arrives
+
+        syncs.scheduleRetry("p1", LocalDate.of(2026, 11, 30), 1, now.plus(Duration.ofMinutes(5)));   // old attempt failed
+
+        assertThat(jdbc.sql("SELECT attempts FROM leaderboard_sync WHERE player_id = 'p1'").query(Integer.class).single())
+                .isZero();
     }
 
     private long syncedVersion(String playerId) {

@@ -3,14 +3,8 @@ package com.snowprint.game;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
-import java.util.concurrent.Callable;
-import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 
 import org.junit.jupiter.api.Test;
 import org.springframework.http.HttpStatus;
@@ -52,6 +46,19 @@ class StartBattleIT extends IntegrationTest {
     }
 
     @Test
+    void reusingAKeyForAnotherLevelIsRefused() {
+        String battleId = startBattle("p1", 1, "key-7").getBody().get("battleId").asText();
+
+        ResponseEntity<JsonNode> sameLevel = startBattle("p1", 1, "key-7");
+        ResponseEntity<JsonNode> otherLevel = startBattle("p1", 2, "key-7");
+
+        assertThat(sameLevel.getBody().get("battleId").asText()).isEqualTo(battleId);
+        assertThat(sameLevel.getBody().get("levelId").asInt()).isEqualTo(1);
+        assertThat(otherLevel.getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(otherLevel.getBody().get("code").asText()).isEqualTo("IDEMPOTENCY_KEY_REUSED");
+    }
+
+    @Test
     void limitResetsOnTheNextUtcDay() {
         for (int i = 0; i < 3; i++) {
             assertThat(startBattle("p1", 1).getStatusCode()).isEqualTo(HttpStatus.OK);
@@ -82,27 +89,5 @@ class StartBattleIT extends IntegrationTest {
 
         ResponseEntity<JsonNode> badPlayer = startBattle("bad player!", 1);
         assertThat(badPlayer.getStatusCode()).isEqualTo(HttpStatus.BAD_REQUEST);
-    }
-
-    static <T> List<T> inParallel(int count, Callable<T> task) throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(count);
-        try {
-            CountDownLatch go = new CountDownLatch(1);
-            List<Future<T>> futures = new ArrayList<>();
-            for (int i = 0; i < count; i++) {
-                futures.add(pool.submit(() -> {
-                    go.await();
-                    return task.call();
-                }));
-            }
-            go.countDown();
-            List<T> results = new ArrayList<>();
-            for (Future<T> future : futures) {
-                results.add(future.get());
-            }
-            return results;
-        } finally {
-            pool.shutdownNow();
-        }
     }
 }

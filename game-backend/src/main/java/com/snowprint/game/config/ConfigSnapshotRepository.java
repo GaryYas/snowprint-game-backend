@@ -1,4 +1,4 @@
-package com.snowprint.game.cache;
+package com.snowprint.game.config;
 
 import java.time.Clock;
 import java.util.Optional;
@@ -9,7 +9,7 @@ import org.springframework.stereotype.Repository;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.snowprint.game.common.GameDay;
-import com.snowprint.game.external.ExternalModels.GameConfig;
+import com.snowprint.game.config.GameConfig;
 
 /** The last config successfully loaded from the Config service, kept in Postgres. */
 @Repository

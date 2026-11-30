@@ -11,28 +11,33 @@ import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
 
-import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
+
+import com.fasterxml.jackson.annotation.JsonIgnore;
 
 /**
  * One in-memory leaderboard per UTC day. Players are ranked by score (descending), ties by
  * player id. An update is applied only if its version is newer than the stored one, so retried
  * or reordered updates can never move a score backwards.
  * <p>
- * Ranks are served from a sorted snapshot that is rebuilt at most every {@code rebuildInterval}
- * after a change (like many real leaderboards, ranks are eventually consistent within
- * milliseconds). That keeps reads O(1) and lock-free under load; scores themselves are exact.
+ * Ranks for reads are served from a sorted snapshot that is rebuilt at most every
+ * {@code rebuildInterval} after a change, which keeps reads O(1) and lock-free under load. An
+ * update instead returns the player's exact position right away, so the caller never sees a rank
+ * that doesn't include its own new score.
  */
 @Component
 public class LeaderboardStore {
 
-    public record Entry(String playerId, long score, long version) {
+    /** {@code version} is internal: the HTTP API returns only playerId and score. */
+    public record Entry(String playerId, long score, @JsonIgnore long version) {
     }
 
     public record Position(String playerId, int position, long score) {
     }
 
-    public record UpdateResult(boolean applied, long score, long version) {
+    /** The stored score after an update, and the player's exact position with that score. */
+    public record UpdateResult(boolean applied, long score, long version, int position) {
     }
 
     private static final Comparator<Entry> RANKING =
@@ -41,12 +46,7 @@ public class LeaderboardStore {
     private final Map<LocalDate, Board> boards = new ConcurrentHashMap<>();
     private final long rebuildIntervalNanos;
 
-    @Autowired
-    public LeaderboardStore() {
-        this(Duration.ofMillis(50));
-    }
-
-    LeaderboardStore(Duration rebuildInterval) {
+    public LeaderboardStore(@Value("${mock.leaderboard.rebuild-interval:50ms}") Duration rebuildInterval) {
         this.rebuildIntervalNanos = rebuildInterval.toNanos();
     }
 
@@ -105,7 +105,8 @@ public class LeaderboardStore {
             if (applied[0]) {
                 dirty.set(true);
             }
-            return new UpdateResult(applied[0], stored.score(), stored.version());
+            int position = 1 + (int) byPlayer.values().stream().filter(e -> RANKING.compare(e, stored) < 0).count();
+            return new UpdateResult(applied[0], stored.score(), stored.version(), position);
         }
 
         Snapshot snapshot() {

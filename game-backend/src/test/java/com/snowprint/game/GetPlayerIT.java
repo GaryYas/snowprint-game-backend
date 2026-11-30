@@ -16,12 +16,12 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.snowprint.game.cache.ExternalDataCache;
+import com.snowprint.game.config.ConfigService;
 
 class GetPlayerIT extends IntegrationTest {
 
     @Autowired
-    private ExternalDataCache caches;
+    private ConfigService configService;
 
     @Test
     void createsANewPlayerAndReturnsLevelsNewsAndAnEmptyLeaderboard() {
@@ -92,7 +92,7 @@ class GetPlayerIT extends IntegrationTest {
     @Test
     void whenConfigIsDownTheLastSnapshotIsUsed() {
         getPlayer("p1");                      // loads config once and stores the snapshot
-        caches.invalidateAll();               // e.g. after a restart: nothing in memory
+        configService.invalidate();           // e.g. after a restart: nothing in memory
         SERVICES.stubFor(get(urlPathEqualTo("/getConfig")).willReturn(serviceUnavailable()));
 
         JsonNode body = getPlayer("p1").getBody();

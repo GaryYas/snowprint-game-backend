@@ -1,5 +1,6 @@
 package com.snowprint.game.player;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
@@ -10,23 +11,26 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
 import com.snowprint.game.common.GameDay;
+import com.snowprint.game.common.GameProperties;
 
-/** Player rows and the per-level daily start counts read by getPlayer. */
+/** Player rows and the per-level daily start counts. */
 @Repository
 public class PlayerRepository {
 
     private final JdbcClient jdbc;
+    private final Duration lastActiveThrottle;
 
-    PlayerRepository(JdbcClient jdbc) {
+    PlayerRepository(JdbcClient jdbc, GameProperties properties) {
         this.jdbc = jdbc;
+        this.lastActiveThrottle = properties.player().lastActiveThrottle();
     }
 
     /**
      * Creates the player on first contact, otherwise moves lastActive forward, but only if the
-     * stored value is older than {@code throttle}: most requests then write nothing. One
-     * statement, so two first requests in parallel can't both create the player.
+     * stored value is older than the throttle: most requests then write nothing. One statement,
+     * so two first requests in parallel can't both create the player.
      */
-    public void touch(String playerId, Instant now, Instant writeIfOlderThan) {
+    public void touch(String playerId, Instant now) {
         jdbc.sql("""
                 INSERT INTO player (id, created_at, last_active) VALUES (:id, :now, :now)
                 ON CONFLICT (id) DO UPDATE SET last_active = EXCLUDED.last_active
@@ -34,7 +38,7 @@ public class PlayerRepository {
                 """)
                 .param("id", playerId)
                 .param("now", GameDay.utc(now))
-                .param("threshold", GameDay.utc(writeIfOlderThan))
+                .param("threshold", GameDay.utc(now.minus(lastActiveThrottle)))
                 .update();
     }
 

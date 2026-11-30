@@ -23,7 +23,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
  * on {@code executor}, outside the cache's map lock: on Java 21 a blocking HTTP call inside it
  * would pin the virtual thread. A {@code ttl} of 0 disables caching: every call loads.
  */
-final class RefreshingCache<K, V> {
+public final class RefreshingCache<K, V> {
 
     private record Stamped<V>(V value, long loadedAtNanos) {
     }
@@ -34,7 +34,7 @@ final class RefreshingCache<K, V> {
     private final long refreshWaitMillis;
     private final AsyncLoadingCache<K, Stamped<V>> cache;
 
-    RefreshingCache(Duration ttl, Duration refreshWait, Duration keepFor, long maxSize, Executor executor,
+    public RefreshingCache(Duration ttl, Duration refreshWait, Duration keepFor, long maxSize, Executor executor,
                     Function<K, V> loader) {
         this.loader = loader;
         this.executor = executor;
@@ -47,7 +47,7 @@ final class RefreshingCache<K, V> {
                 .buildAsync(key -> new Stamped<>(loader.apply(key), System.nanoTime()));
     }
 
-    CompletableFuture<V> get(K key) {
+    public CompletableFuture<V> get(K key) {
         if (cache == null) {
             return CompletableFuture.supplyAsync(() -> loader.apply(key), executor);
         }
@@ -65,7 +65,7 @@ final class RefreshingCache<K, V> {
                 .thenApply(Stamped::value);
     }
 
-    void invalidateAll() {
+    public void invalidateAll() {
         if (cache != null) {
             cache.synchronous().invalidateAll();
         }

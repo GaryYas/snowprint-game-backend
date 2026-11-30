@@ -1,10 +1,10 @@
 package com.snowprint.game.player;
 
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
+import java.util.stream.IntStream;
 
-import com.snowprint.game.external.ExternalModels.LeaderboardEntry;
+import com.snowprint.game.leaderboard.LeaderboardClient.LeaderboardEntry;
 
 /** Pure helpers to turn leaderboard ranges into ranked entries. */
 final class LeaderboardSlices {
@@ -12,17 +12,19 @@ final class LeaderboardSlices {
     record Ranked(String playerId, int position, long score) {
     }
 
+    /** The player's own entry and the entries shown around it; both empty if not on the board. */
+    record LeaderboardWindow(Ranked own, List<Ranked> entries) {
+        static final LeaderboardWindow NONE = new LeaderboardWindow(null, List.of());
+    }
+
     private LeaderboardSlices() {
     }
 
     /** Assigns positions {@code startPosition, startPosition + 1, ...} to a range. */
     static List<Ranked> ranked(List<LeaderboardEntry> range, int startPosition) {
-        List<Ranked> result = new ArrayList<>(range.size());
-        for (int i = 0; i < range.size(); i++) {
-            LeaderboardEntry entry = range.get(i);
-            result.add(new Ranked(entry.playerId(), startPosition + i, entry.score()));
-        }
-        return result;
+        return IntStream.range(0, range.size())
+                .mapToObj(i -> new Ranked(range.get(i).playerId(), startPosition + i, range.get(i).score()))
+                .toList();
     }
 
     /**
@@ -31,21 +33,15 @@ final class LeaderboardSlices {
      * keeps the result correct when ranks shifted between the two calls. Empty if the player
      * isn't in the range.
      */
-    static Optional<List<Ranked>> around(List<LeaderboardEntry> range, int startPosition, String playerId,
-                                         int radius) {
-        int index = -1;
-        for (int i = 0; i < range.size(); i++) {
-            if (range.get(i).playerId().equals(playerId)) {
-                index = i;
-                break;
+    static Optional<LeaderboardWindow> window(List<LeaderboardEntry> range, int startPosition, String playerId, int radius) {
+        List<Ranked> all = ranked(range, startPosition);
+        for (int index = 0; index < all.size(); index++) {
+            if (all.get(index).playerId().equals(playerId)) {
+                int from = Math.max(0, index - radius);
+                int to = Math.min(all.size(), index + radius + 1);
+                return Optional.of(new LeaderboardWindow(all.get(index), all.subList(from, to)));
             }
         }
-        if (index < 0) {
-            return Optional.empty();
-        }
-        List<Ranked> all = ranked(range, startPosition);
-        int from = Math.max(0, index - radius);
-        int to = Math.min(all.size(), index + radius + 1);
-        return Optional.of(List.copyOf(all.subList(from, to)));
+        return Optional.empty();
     }
 }

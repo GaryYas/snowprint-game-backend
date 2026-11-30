@@ -1,10 +1,12 @@
-package com.snowprint.game.external;
+package com.snowprint.game.config;
 
-import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
-import com.snowprint.game.external.ExternalModels.GameConfig;
+import com.snowprint.game.common.GameProperties;
+import com.snowprint.game.external.ResilientCaller;
+import com.snowprint.game.config.GameConfig;
 
 /** Config Service, used as given. */
 @Component
@@ -13,13 +15,14 @@ public class ConfigClient {
     private final RestClient rest;
     private final ResilientCaller caller;
 
-    ConfigClient(@Qualifier("configRestClient") RestClient rest, ResilientCaller caller) {
-        this.rest = rest;
+    ConfigClient(RestClient.Builder builder, JdkClientHttpRequestFactory factory, GameProperties properties,
+                 ResilientCaller caller) {
+        this.rest = builder.requestFactory(factory).baseUrl(properties.external().configUrl()).build();
         this.caller = caller;
     }
 
     public GameConfig fetch() {
-        GameConfig config = caller.call("config", true, () -> rest.get()
+        GameConfig config = caller.call("config", () -> rest.get()
                 .uri("/getConfig")
                 .retrieve()
                 .body(GameConfig.class));

@@ -37,6 +37,19 @@ class LeaderboardStoreTest {
     }
 
     @Test
+    void anUpdateReturnsTheNewPositionEvenBeforeTheReadSnapshotIsRebuilt() {
+        LeaderboardStore slowSnapshots = new LeaderboardStore(Duration.ofMinutes(1));
+        slowSnapshots.update(DAY, "p1", 500, 1L);
+        slowSnapshots.range(DAY, 1, 10);                        // builds the read snapshot
+
+        LeaderboardStore.UpdateResult newPlayer = slowSnapshots.update(DAY, "p2", 300, 1L);
+        LeaderboardStore.UpdateResult overtakes = slowSnapshots.update(DAY, "p2", 900, 2L);
+
+        assertThat(newPlayer.position()).isEqualTo(2);
+        assertThat(overtakes.position()).isEqualTo(1);
+    }
+
+    @Test
     void keepsOneBoardPerDay() {
         store.update(DAY, "p1", 420, 1L);
         store.update(DAY.plusDays(1), "p1", 50, 1L);

@@ -6,7 +6,8 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import com.snowprint.game.external.ExternalModels.LeaderboardEntry;
+import com.snowprint.game.leaderboard.LeaderboardClient.LeaderboardEntry;
+import com.snowprint.game.player.LeaderboardSlices.LeaderboardWindow;
 import com.snowprint.game.player.LeaderboardSlices.Ranked;
 
 class LeaderboardSlicesTest {
@@ -18,10 +19,11 @@ class LeaderboardSlicesTest {
 
     @Test
     void takesTwoAboveAndBelowWithCorrectPositions() {
-        List<Ranked> around = LeaderboardSlices.around(RANGE, 4, "me", 2).orElseThrow();
+        LeaderboardWindow window = LeaderboardSlices.window(RANGE, 4, "me", 2).orElseThrow();
 
-        assertThat(around).extracting(Ranked::playerId).containsExactly("b", "c", "me", "d", "e");
-        assertThat(around).extracting(Ranked::position).containsExactly(5, 6, 7, 8, 9);
+        assertThat(window.entries()).extracting(Ranked::playerId).containsExactly("b", "c", "me", "d", "e");
+        assertThat(window.entries()).extracting(Ranked::position).containsExactly(5, 6, 7, 8, 9);
+        assertThat(window.own()).isEqualTo(new Ranked("me", 7, 40));
     }
 
     @Test
@@ -29,14 +31,14 @@ class LeaderboardSlicesTest {
         List<LeaderboardEntry> top = List.of(new LeaderboardEntry("me", 90), new LeaderboardEntry("x", 80),
                 new LeaderboardEntry("y", 70), new LeaderboardEntry("z", 60));
 
-        List<Ranked> around = LeaderboardSlices.around(top, 1, "me", 2).orElseThrow();
+        LeaderboardWindow window = LeaderboardSlices.window(top, 1, "me", 2).orElseThrow();
 
-        assertThat(around).extracting(Ranked::playerId).containsExactly("me", "x", "y");
-        assertThat(around.getFirst().position()).isEqualTo(1);
+        assertThat(window.entries()).extracting(Ranked::playerId).containsExactly("me", "x", "y");
+        assertThat(window.own().position()).isEqualTo(1);
     }
 
     @Test
     void isEmptyWhenTheRanksShiftedAndThePlayerIsNotInTheRange() {
-        assertThat(LeaderboardSlices.around(RANGE, 4, "someone-else", 2)).isEmpty();
+        assertThat(LeaderboardSlices.window(RANGE, 4, "someone-else", 2)).isEmpty();
     }
 }

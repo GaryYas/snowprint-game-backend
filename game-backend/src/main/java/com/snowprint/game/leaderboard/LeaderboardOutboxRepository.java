@@ -1,5 +1,6 @@
 package com.snowprint.game.leaderboard;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.List;
@@ -15,14 +16,17 @@ import com.snowprint.game.common.GameDay;
  * lost on its way to the Leaderboard.
  */
 @Repository
-public class LeaderboardSyncRepository {
+public class LeaderboardOutboxRepository {
+
+    /** The request delivers right away; the relay only steps in if it hasn't succeeded by then. */
+    static final Duration FIRST_RETRY = Duration.ofSeconds(1);
 
     public record PendingSync(String playerId, LocalDate day, long total, long version, int attempts) {
     }
 
     private final JdbcClient jdbc;
 
-    LeaderboardSyncRepository(JdbcClient jdbc) {
+    LeaderboardOutboxRepository(JdbcClient jdbc) {
         this.jdbc = jdbc;
     }
 
@@ -30,7 +34,7 @@ public class LeaderboardSyncRepository {
     public void upsertPending(String playerId, LocalDate day, long total, long version, Instant now) {
         jdbc.sql("""
                 INSERT INTO leaderboard_sync (player_id, day, total, version, next_attempt_at)
-                VALUES (:p, :d, :total, :version, :now)
+                VALUES (:p, :d, :total, :version, :due)
                 ON CONFLICT (player_id, day) DO UPDATE
                 SET total = EXCLUDED.total, version = EXCLUDED.version, attempts = 0,
                     next_attempt_at = EXCLUDED.next_attempt_at, abandoned_at = NULL
@@ -40,7 +44,7 @@ public class LeaderboardSyncRepository {
                 .param("d", day)
                 .param("total", total)
                 .param("version", version)
-                .param("now", GameDay.utc(now))
+                .param("due", GameDay.utc(now.plus(FIRST_RETRY)))
                 .update();
     }
 
@@ -55,33 +59,33 @@ public class LeaderboardSyncRepository {
                 .update();
     }
 
-    public void scheduleRetry(String playerId, LocalDate day, Instant nextAttemptAt) {
+    /**
+     * Schedules the next attempt, only if the row still holds the version that was tried: a newer
+     * total written meanwhile keeps its own (earlier) retry time.
+     */
+    public void scheduleRetry(String playerId, LocalDate day, long version, Instant nextAttemptAt) {
         jdbc.sql("""
                 UPDATE leaderboard_sync SET attempts = attempts + 1, next_attempt_at = :next
-                WHERE player_id = :p AND day = :d
+                WHERE player_id = :p AND day = :d AND version = :version
                 """)
                 .param("next", GameDay.utc(nextAttemptAt))
                 .param("p", playerId)
                 .param("d", day)
+                .param("version", version)
                 .update();
     }
 
-    public void abandon(String playerId, LocalDate day, Instant now) {
-        jdbc.sql("UPDATE leaderboard_sync SET abandoned_at = :now WHERE player_id = :p AND day = :d")
+    /** Gives up on the row, only if it still holds the version that was tried. */
+    public void abandon(String playerId, LocalDate day, long version, Instant now) {
+        jdbc.sql("""
+                UPDATE leaderboard_sync SET abandoned_at = :now
+                WHERE player_id = :p AND day = :d AND version = :version
+                """)
                 .param("now", GameDay.utc(now))
                 .param("p", playerId)
                 .param("d", day)
-                .update();
-    }
-
-    public boolean isSynced(String playerId, LocalDate day, long version) {
-        return jdbc.sql("SELECT synced_version >= :version FROM leaderboard_sync WHERE player_id = :p AND day = :d")
                 .param("version", version)
-                .param("p", playerId)
-                .param("d", day)
-                .query(Boolean.class)
-                .optional()
-                .orElse(true);
+                .update();
     }
 
     /**
@@ -103,8 +107,7 @@ public class LeaderboardSyncRepository {
                 .param("claimUntil", GameDay.utc(claimUntil))
                 .param("now", GameDay.utc(now))
                 .param("limit", limit)
-                .query((rs, n) -> new PendingSync(rs.getString("player_id"), rs.getObject("day", LocalDate.class),
-                        rs.getLong("total"), rs.getLong("version"), rs.getInt("attempts")))
+                .query(PendingSync.class)
                 .list();
     }
 }

@@ -1,25 +1,23 @@
 package com.snowprint.game.common;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.web.ErrorResponseException;
 
-/** A client-visible error with an HTTP status and a stable machine-readable code. */
-public class ApiException extends RuntimeException {
-
-    private final HttpStatus status;
-    private final String code;
+/**
+ * A client-visible error: an RFC 9457 problem detail with a stable machine-readable {@code code}.
+ * Spring renders it directly (it is an {@link ErrorResponseException}).
+ */
+public class ApiException extends ErrorResponseException {
 
     public ApiException(HttpStatus status, String code, String message) {
-        super(message);
-        this.status = status;
-        this.code = code;
+        super(status, problem(status, code, message), null);
     }
 
-    public HttpStatus status() {
-        return status;
-    }
-
-    public String code() {
-        return code;
+    public static ProblemDetail problem(HttpStatus status, String code, String detail) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
+        problem.setProperty("code", code);
+        return problem;
     }
 
     public static ApiException badRequest(String code, String message) {

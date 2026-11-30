@@ -26,13 +26,14 @@ import io.github.resilience4j.retry.RetryRegistry;
 import io.micrometer.core.instrument.MeterRegistry;
 
 /**
- * Wraps every call to an external service:
+ * Wraps every call to an external service (all of them are safe to repeat: reads and versioned
+ * updates):
  * <ol>
  *   <li>bulkhead: at most N concurrent calls per service, more fail immediately (virtual threads
  *       would otherwise pile unlimited calls onto a slow service);</li>
  *   <li>circuit breaker: after repeated failures, stop calling the service for a few seconds and
  *       fail fast instead of waiting on timeouts;</li>
- *   <li>retry: one quick retry for calls that are safe to repeat (reads, versioned updates).</li>
+ *   <li>retry: one quick retry on a service failure.</li>
  * </ol>
  * Timeouts are set on the HTTP client itself (see {@link ExternalClientsConfig}).
  */
@@ -44,48 +45,34 @@ public class ResilientCaller {
     private final RetryRegistry retries;
 
     public ResilientCaller(GameProperties properties, MeterRegistry meters) {
-        CircuitBreakerConfig circuitBreakerConfig = CircuitBreakerConfig.custom()
+        this.circuitBreakers = CircuitBreakerRegistry.of(CircuitBreakerConfig.custom()
                 .slidingWindowSize(50)
                 .minimumNumberOfCalls(20)
                 .failureRateThreshold(50)
                 .waitDurationInOpenState(Duration.ofSeconds(5))
                 .permittedNumberOfCallsInHalfOpenState(5)
                 .recordException(ResilientCaller::isServiceFailure)
-                .build();
-        BulkheadConfig bulkheadConfig = BulkheadConfig.custom()
+                .build());
+        this.bulkheads = BulkheadRegistry.of(BulkheadConfig.custom()
                 .maxConcurrentCalls(properties.external().bulkheadMaxConcurrent())
                 .maxWaitDuration(Duration.ZERO)
-                .build();
-        RetryConfig retryConfig = RetryConfig.custom()
+                .build());
+        this.retries = RetryRegistry.of(RetryConfig.custom()
                 .maxAttempts(2)
                 .waitDuration(Duration.ofMillis(50))
                 .retryOnException(ResilientCaller::isServiceFailure)
-                .build();
-
-        this.circuitBreakers = CircuitBreakerRegistry.of(circuitBreakerConfig);
-        this.bulkheads = BulkheadRegistry.of(bulkheadConfig);
-        this.retries = RetryRegistry.of(retryConfig);
+                .build());
 
         TaggedCircuitBreakerMetrics.ofCircuitBreakerRegistry(circuitBreakers).bindTo(meters);
         TaggedBulkheadMetrics.ofBulkheadRegistry(bulkheads).bindTo(meters);
         TaggedRetryMetrics.ofRetryRegistry(retries).bindTo(meters);
     }
 
-    /**
-     * Runs {@code call} against {@code service} with bulkhead, circuit breaker and (if
-     * {@code retryable}) one retry.
-     */
-    public <T> T call(String service, boolean retryable, Supplier<T> call) {
+    /** Runs {@code call} against {@code service} with bulkhead, circuit breaker and one retry. */
+    public <T> T call(String service, Supplier<T> call) {
         Supplier<T> decorated = Bulkhead.decorateSupplier(bulkheads.bulkhead(service), call);
         decorated = CircuitBreaker.decorateSupplier(circuitBreakers.circuitBreaker(service), decorated);
-        if (retryable) {
-            decorated = Retry.decorateSupplier(retries.retry(service), decorated);
-        }
-        return decorated.get();
-    }
-
-    public CircuitBreaker.State state(String service) {
-        return circuitBreakers.circuitBreaker(service).getState();
+        return Retry.decorateSupplier(retries.retry(service), decorated).get();
     }
 
     /** For tests: close all circuit breakers and forget recorded calls. */

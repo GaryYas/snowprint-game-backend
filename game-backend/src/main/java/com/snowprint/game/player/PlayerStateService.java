@@ -1,7 +1,6 @@
 package com.snowprint.game.player;
 
 import java.time.Clock;
-import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Map;
@@ -10,7 +9,6 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import com.snowprint.game.common.GameDay;
-import com.snowprint.game.common.GameProperties;
 
 /**
  * The database part of getPlayer, in one short transaction on one connection: create or touch
@@ -25,19 +23,17 @@ class PlayerStateService {
 
     private final PlayerRepository players;
     private final Clock clock;
-    private final Duration lastActiveThrottle;
 
-    PlayerStateService(PlayerRepository players, Clock clock, GameProperties properties) {
+    PlayerStateService(PlayerRepository players, Clock clock) {
         this.players = players;
         this.clock = clock;
-        this.lastActiveThrottle = properties.player().lastActiveThrottle();
     }
 
     @Transactional
-    public PlayerState load(String playerId) {
+    public PlayerState recordActivityAndLoad(String playerId) {
         Instant now = clock.instant();
         LocalDate day = GameDay.of(now);
-        players.touch(playerId, now, now.minus(lastActiveThrottle));
+        players.touch(playerId, now);
         return new PlayerState(day, players.lastActive(playerId), players.startsOn(playerId, day));
     }
 }
