@@ -1,0 +1,140 @@
+package com.snowprint.game;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.notFound;
+import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathEqualTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlPathMatching;
+
+import java.time.Instant;
+
+import org.junit.jupiter.api.BeforeEach;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.client.TestRestTemplate;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.ResponseEntity;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.PostgreSQLContainer;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.github.tomakehurst.wiremock.WireMockServer;
+import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
+import com.snowprint.game.cache.ExternalDataCache;
+import com.snowprint.game.external.ResilientCaller;
+
+/**
+ * Base for integration tests: the real application against a real Postgres (Testcontainers,
+ * the same database as production, because correctness relies on Postgres's atomic upserts and
+ * row locks) and WireMock standing in for the four external services. Containers are started
+ * once and shared by all test classes.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Import(IntegrationTest.TestBeans.class)
+public abstract class IntegrationTest {
+
+    protected static final Instant NOON = Instant.parse("2026-11-30T12:00:00Z");
+
+    static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:17-alpine");
+    protected static final WireMockServer SERVICES =
+            new WireMockServer(WireMockConfiguration.options().dynamicPort().globalTemplating(true));
+
+    static {
+        POSTGRES.start();
+        SERVICES.start();
+    }
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+        registry.add("spring.datasource.url", POSTGRES::getJdbcUrl);
+        registry.add("spring.datasource.username", POSTGRES::getUsername);
+        registry.add("spring.datasource.password", POSTGRES::getPassword);
+        registry.add("game.external.leaderboard-url", SERVICES::baseUrl);
+        registry.add("game.external.profile-url", SERVICES::baseUrl);
+        registry.add("game.external.news-url", SERVICES::baseUrl);
+        registry.add("game.external.config-url", SERVICES::baseUrl);
+        registry.add("game.sync.relay-enabled", () -> "false");   // tests trigger the relay themselves
+    }
+
+    @TestConfiguration
+    static class TestBeans {
+        @Bean
+        @Primary
+        MutableClock mutableClock() {
+            return new MutableClock(NOON);
+        }
+    }
+
+    @Autowired
+    protected TestRestTemplate http;
+    @Autowired
+    protected JdbcClient jdbc;
+    @Autowired
+    protected MutableClock clock;
+    @Autowired
+    private ExternalDataCache caches;
+    @Autowired
+    private ResilientCaller resilience;
+
+    @BeforeEach
+    void resetState() {
+        SERVICES.resetAll();
+        stubDefaultServices();
+        jdbc.sql("TRUNCATE player, daily_level_starts, battle, daily_score, leaderboard_sync, config_snapshot").update();
+        caches.invalidateAll();
+        resilience.resetAll();
+        clock.set(NOON);
+    }
+
+    /** Healthy external services: two levels (max 3 and 5 per day), one news item, empty leaderboard. */
+    protected static void stubDefaultServices() {
+        SERVICES.stubFor(get(urlPathEqualTo("/getConfig")).willReturn(okJson("""
+                {"levels": [
+                  {"id": 1, "name": "Frozen Outpost", "maxAttemptsPerDay": 3, "maxScore": 1000},
+                  {"id": 2, "name": "Ember Caves", "maxAttemptsPerDay": 5, "maxScore": 1500}
+                ]}""")));
+        SERVICES.stubFor(get(urlPathMatching("/getNews/\\d+")).willReturn(okJson("""
+                [{"timestamp": "2026-11-30T10:00:00Z", "type": "EVENT", "message": "Winter event"}]""")));
+        SERVICES.stubFor(get(urlPathMatching("/getPlayerDisplayName/.+")).willReturn(okJson("""
+                {"playerId": "{{request.pathSegments.[1]}}", "displayName": "Name {{request.pathSegments.[1]}}"}""")));
+        SERVICES.stubFor(post(urlPathMatching("/updateLeaderboardScore/.+")).willReturn(okJson("""
+                {"applied": true, "score": 0, "version": 1}""")));
+        SERVICES.stubFor(get(urlPathMatching("/getLeaderboardPosition/.+")).willReturn(notFound()));
+        SERVICES.stubFor(get(urlPathMatching("/getLeaderboard/\\d+/\\d+")).willReturn(okJson("[]")));
+    }
+
+    protected ResponseEntity<JsonNode> startBattle(String playerId, int levelId) {
+        return startBattle(playerId, levelId, null);
+    }
+
+    protected ResponseEntity<JsonNode> startBattle(String playerId, int levelId, String idempotencyKey) {
+        HttpHeaders headers = new HttpHeaders();
+        if (idempotencyKey != null) {
+            headers.set("Idempotency-Key", idempotencyKey);
+        }
+        return http.exchange("/startBattle/{p}/levelId/{l}", HttpMethod.POST, new HttpEntity<>(headers),
+                JsonNode.class, playerId, levelId);
+    }
+
+    protected String startedBattleId(String playerId, int levelId) {
+        return startBattle(playerId, levelId).getBody().get("battleId").asText();
+    }
+
+    protected ResponseEntity<JsonNode> completeBattle(String playerId, String battleId, int score) {
+        return http.exchange("/completeBattle/{p}/battleId/{b}/score/{s}", HttpMethod.POST, HttpEntity.EMPTY,
+                JsonNode.class, playerId, battleId, score);
+    }
+
+    protected ResponseEntity<JsonNode> getPlayer(String playerId) {
+        return http.getForEntity("/getPlayer/{p}", JsonNode.class, playerId);
+    }
+}
