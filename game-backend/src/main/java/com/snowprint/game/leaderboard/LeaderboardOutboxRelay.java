@@ -13,6 +13,7 @@ import com.snowprint.game.common.GameDay;
 import com.snowprint.game.common.GameProperties;
 import com.snowprint.game.leaderboard.LeaderboardOutboxRepository.PendingSync;
 
+import io.github.resilience4j.core.IntervalFunction;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 
@@ -27,23 +28,27 @@ public class LeaderboardOutboxRelay {
 
     private static final Logger log = LoggerFactory.getLogger(LeaderboardOutboxRelay.class);
 
-    private final LeaderboardOutboxRepository syncs;
-    private final LeaderboardScorePublisher sync;
+    private final LeaderboardOutboxRepository outbox;
+    private final LeaderboardScorePublisher publisher;
     private final Clock clock;
     private final GameProperties.Sync settings;
     private final Counter delivered;
     private final Counter failed;
     private final Counter abandoned;
+    /** 1 s, 2 s, 4 s ... up to {@code maxBackoff}. */
+    private final IntervalFunction retryDelays;
 
-    LeaderboardOutboxRelay(LeaderboardOutboxRepository syncs, LeaderboardScorePublisher sync, Clock clock,
+    LeaderboardOutboxRelay(LeaderboardOutboxRepository outbox, LeaderboardScorePublisher publisher, Clock clock,
                          GameProperties properties, MeterRegistry meters) {
-        this.syncs = syncs;
-        this.sync = sync;
+        this.outbox = outbox;
+        this.publisher = publisher;
         this.clock = clock;
         this.settings = properties.sync();
         this.delivered = meters.counter("leaderboard.outbox.relay", "outcome", "delivered");
         this.failed = meters.counter("leaderboard.outbox.relay", "outcome", "failed");
         this.abandoned = meters.counter("leaderboard.outbox.relay", "outcome", "abandoned");
+        this.retryDelays = IntervalFunction.ofExponentialBackoff(LeaderboardOutboxRepository.FIRST_RETRY, 2,
+                settings.maxBackoff());
     }
 
     /** Runs {@link #relayDueUpdates()} every {@code game.sync.relay-interval}, if the relay is enabled. */
@@ -68,25 +73,27 @@ public class LeaderboardOutboxRelay {
     public int relayDueUpdates() {
         Instant now = clock.instant();
         int deliveredNow = 0;
-        for (PendingSync pending : syncs.claimDue(now, now.plus(settings.claimTimeout()), settings.batchSize())) {
+        for (PendingSync pending : outbox.claimDue(now, now.plus(settings.claimTimeout()), settings.batchSize())) {
             if (GameDay.endOf(pending.day()).plus(settings.giveUpAfter()).isBefore(now)) {
                 log.error("Abandoning leaderboard update for {} on {} (total {}, version {}) after {} attempts",
                         pending.playerId(), pending.day(), pending.total(), pending.version(), pending.attempts());
-                syncs.abandon(pending.playerId(), pending.day(), pending.version(), now);
+                outbox.abandon(pending.playerId(), pending.day(), pending.version(), now);
                 abandoned.increment();
-            } else if (sync.deliverDailyTotal(pending.playerId(), pending.day(), pending.total(), pending.version()).isPresent()) {
+            } else if (publisher.deliverDailyTotal(pending.playerId(), pending.day(), pending.total(),
+                    pending.version()).isPresent()) {
                 delivered.increment();
                 deliveredNow++;
             } else {
-                syncs.scheduleRetry(pending.playerId(), pending.day(), pending.version(), now.plus(backoff(pending.attempts())));
+                outbox.scheduleRetry(pending.playerId(), pending.day(), pending.version(),
+                        now.plus(backoff(pending.attempts())));
                 failed.increment();
             }
         }
         return deliveredNow;
     }
 
+    /** The delay before the next try of a row that has failed {@code attempts} times before this one. */
     private Duration backoff(int attempts) {
-        Duration backoff = LeaderboardOutboxRepository.FIRST_RETRY.multipliedBy(1L << Math.min(attempts, 20));
-        return backoff.compareTo(settings.maxBackoff()) > 0 ? settings.maxBackoff() : backoff;
+        return Duration.ofMillis(retryDelays.apply(attempts + 1));
     }
 }

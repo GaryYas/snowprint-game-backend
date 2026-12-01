@@ -6,7 +6,6 @@ import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.UUID;
 
 import org.springframework.stereotype.Service;
@@ -31,21 +30,17 @@ import com.snowprint.game.player.PlayerRepository;
 @Service
 class BattleTransactions {
 
-    /** The player's total for the battle's day: after this completion, or the current one for a repeat. */
-    record CompletionOutcome(LocalDate day, long total, long version) {
-    }
-
     private final BattleRepository battles;
     private final PlayerRepository players;
-    private final LeaderboardOutboxRepository syncs;
+    private final LeaderboardOutboxRepository outbox;
     private final Clock clock;
     private final Duration maxDuration;
 
     BattleTransactions(BattleRepository battles, PlayerRepository players,
-                       LeaderboardOutboxRepository syncs, Clock clock, GameProperties properties) {
+                       LeaderboardOutboxRepository outbox, Clock clock, GameProperties properties) {
         this.battles = battles;
         this.players = players;
-        this.syncs = syncs;
+        this.outbox = outbox;
         this.clock = clock;
         this.maxDuration = properties.battle().maxDuration();
     }
@@ -84,12 +79,12 @@ class BattleTransactions {
                     startedThatDay, level.maxAttemptsPerDay());
         }
 
-        OptionalInt count = battles.incrementStartsIfBelow(playerId, level.id(), day, level.maxAttemptsPerDay());
+        Optional<Integer> count = battles.incrementStartsIfBelow(playerId, level.id(), day, level.maxAttemptsPerDay());
         if (count.isEmpty()) {
             throw ApiException.tooManyRequests("DAILY_LIMIT_REACHED", "level " + level.id()
                     + " can be started at most " + level.maxAttemptsPerDay() + " times per day");
         }
-        return new StartBattleResponse(battleId, level.id(), day, count.getAsInt(), level.maxAttemptsPerDay());
+        return new StartBattleResponse(battleId, level.id(), day, count.get(), level.maxAttemptsPerDay());
     }
 
     /**
@@ -103,13 +98,14 @@ class BattleTransactions {
      * @param playerId the validated player id; must own the battle
      * @param battleId the battle to complete
      * @param score    the battle's score, not negative
-     * @return the battle's day with the player's daily total and its version (current, for a repeat)
+     * @return the player's total for the battle's day, with the day and the total's version: after
+     *         this completion, or the current total for a repeated one
      * @throws com.snowprint.game.common.ApiException 404 {@code BATTLE_NOT_FOUND}, 409
      *         {@code BATTLE_ALREADY_COMPLETED}, 400 {@code SCORE_OUT_OF_RANGE} or 410
      *         {@code BATTLE_EXPIRED}
      */
     @Transactional
-    public CompletionOutcome completeBattle(String playerId, UUID battleId, int score) {
+    public DailyTotal completeBattle(String playerId, UUID battleId, int score) {
         Instant now = clock.instant();
         players.createOrTouch(playerId, now);
 
@@ -118,18 +114,21 @@ class BattleTransactions {
             return replayCompletionOrRefuse(playerId, battleId, score);
         }
         DailyTotal total = battles.addToDailyTotal(playerId, day.get(), score);
-        syncs.upsertPending(playerId, day.get(), total.total(), total.version(), now);
-        return new CompletionOutcome(day.get(), total.total(), total.version());
+        outbox.upsertPending(playerId, day.get(), total.total(), total.version(), now);
+        return total;
     }
 
-    /** A retry of a completion that already succeeded gets the current daily total; anything else is refused. */
-    private CompletionOutcome replayCompletionOrRefuse(String playerId, UUID battleId, int score) {
+    /**
+     * Called when the battle couldn't be completed now: a retry of a completion that already
+     * succeeded with the same score gets the player's current total for the battle's day; any
+     * other case is refused with the matching error.
+     */
+    private DailyTotal replayCompletionOrRefuse(String playerId, UUID battleId, int score) {
         BattleRow battle = battles.findBattle(battleId, playerId)
                 .orElseThrow(() -> ApiException.notFound("BATTLE_NOT_FOUND", "battle not found"));
         if (battle.completed()) {
             if (Objects.equals(battle.score(), score)) {
-                DailyTotal total = battles.findDailyTotal(playerId, battle.day()).orElseThrow();
-                return new CompletionOutcome(battle.day(), total.total(), total.version());
+                return battles.findDailyTotal(playerId, battle.day()).orElseThrow();
             }
             throw ApiException.conflict("BATTLE_ALREADY_COMPLETED", "battle was already completed with another score");
         }

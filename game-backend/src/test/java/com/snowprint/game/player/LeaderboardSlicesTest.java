@@ -7,8 +7,8 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import com.snowprint.game.leaderboard.LeaderboardClient.LeaderboardEntry;
+import com.snowprint.game.leaderboard.LeaderboardClient.LeaderboardPosition;
 import com.snowprint.game.player.LeaderboardSlices.LeaderboardWindow;
-import com.snowprint.game.player.LeaderboardSlices.Ranked;
 
 class LeaderboardSlicesTest {
 
@@ -21,9 +21,10 @@ class LeaderboardSlicesTest {
     void takesTwoAboveAndBelowWithCorrectPositions() {
         LeaderboardWindow window = LeaderboardSlices.window(RANGE, 4, "me", 2).orElseThrow();
 
-        assertThat(window.entries()).extracting(Ranked::playerId).containsExactly("b", "c", "me", "d", "e");
-        assertThat(window.entries()).extracting(Ranked::position).containsExactly(5, 6, 7, 8, 9);
-        assertThat(window.own()).isEqualTo(new Ranked("me", 7, 40));
+        assertThat(window.entries()).extracting(LeaderboardPosition::playerId)
+                .containsExactly("b", "c", "me", "d", "e");
+        assertThat(window.entries()).extracting(LeaderboardPosition::position).containsExactly(5, 6, 7, 8, 9);
+        assertThat(window.own()).isEqualTo(new LeaderboardPosition("me", 7, 40));
     }
 
     @Test
@@ -33,7 +34,7 @@ class LeaderboardSlicesTest {
 
         LeaderboardWindow window = LeaderboardSlices.window(top, 1, "me", 2).orElseThrow();
 
-        assertThat(window.entries()).extracting(Ranked::playerId).containsExactly("me", "x", "y");
+        assertThat(window.entries()).extracting(LeaderboardPosition::playerId).containsExactly("me", "x", "y");
         assertThat(window.own().position()).isEqualTo(1);
     }
 

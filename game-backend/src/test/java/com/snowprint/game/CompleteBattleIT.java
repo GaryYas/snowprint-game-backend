@@ -23,7 +23,6 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.snowprint.game.config.ConfigService;
 import com.snowprint.game.leaderboard.LeaderboardOutboxRelay;
 import com.snowprint.game.leaderboard.LeaderboardOutboxRepository;
 
@@ -32,9 +31,7 @@ class CompleteBattleIT extends IntegrationTest {
     @Autowired
     private LeaderboardOutboxRelay relay;
     @Autowired
-    private LeaderboardOutboxRepository syncs;
-    @Autowired
-    private ConfigService configService;
+    private LeaderboardOutboxRepository outbox;
 
     @Test
     void completesAndSendsTheDailyTotalWithDayAndVersion() {
@@ -163,7 +160,7 @@ class CompleteBattleIT extends IntegrationTest {
     @Test
     void completingABattleDoesNotNeedTheConfigService() {
         String battleId = startedBattleId("p1", 1);          // the level's max score is stored now
-        configService.invalidateCache();
+        forgetConfig();
         jdbc.sql("TRUNCATE config_snapshot").update();
         SERVICES.stubFor(get(urlPathEqualTo("/getConfig")).willReturn(serviceUnavailable()));
 
@@ -176,11 +173,11 @@ class CompleteBattleIT extends IntegrationTest {
     @Test
     void aFailedOlderVersionDoesNotDelayANewerOne() {
         Instant now = NOON;
-        jdbc.sql("INSERT INTO player (id, created_at, last_active) VALUES ('p1', now(), now())").update();
-        syncs.upsertPending("p1", LocalDate.of(2026, 11, 30), 300, 1, now);
-        syncs.upsertPending("p1", LocalDate.of(2026, 11, 30), 450, 2, now);   // newer total arrives
+        createPlayer("p1");
+        outbox.upsertPending("p1", LocalDate.of(2026, 11, 30), 300, 1, now);
+        outbox.upsertPending("p1", LocalDate.of(2026, 11, 30), 450, 2, now);   // newer total arrives
 
-        syncs.scheduleRetry("p1", LocalDate.of(2026, 11, 30), 1, now.plus(Duration.ofMinutes(5)));   // old attempt failed
+        outbox.scheduleRetry("p1", LocalDate.of(2026, 11, 30), 1, now.plus(Duration.ofMinutes(5)));   // old attempt failed
 
         assertThat(jdbc.sql("SELECT attempts FROM leaderboard_sync WHERE player_id = 'p1'").query(Integer.class).single())
                 .isZero();

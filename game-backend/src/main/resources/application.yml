@@ -24,7 +24,7 @@ spring:
 logging:
   level:
     # Caffeine logs every failed background refresh with a stack trace; during an outage that
-    # floods the log. RefreshingCaches logs one line per cache per minute instead.
+    # floods the log. RefreshingCacheFactory logs one line per cache per minute instead.
     com.github.benmanes.caffeine: error
 
 management:
@@ -62,7 +62,7 @@ game:
     news: 2s
     top: 1s
     names: 60s
-    max-stale: 10m       # keep the last known value this long while a service is down (names: 24 h)
+    max-stale: 10m       # keep the last known value this long while a service is down (names: 24 h; config: no limit)
     names-max-size: 100000
   sync:
     relay-enabled: true

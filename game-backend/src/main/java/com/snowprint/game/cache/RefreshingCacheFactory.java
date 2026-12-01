@@ -13,7 +13,7 @@ import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Ticker;
 
 /**
- * Builds Caffeine caches for other services' data, with these freshness rules:
+ * Creates Caffeine caches for other services' data, with these freshness rules:
  * <ol>
  *   <li>younger than {@code ttl}: returned from memory;</li>
  *   <li>older: still returned at once, and reloaded in the background, so the next caller gets
@@ -29,16 +29,16 @@ import com.github.benmanes.caffeine.cache.Ticker;
  * <p>
  * A loader must not return {@code null}: Caffeine doesn't cache it, so every call would load again.
  */
-public final class RefreshingCaches {
+public final class RefreshingCacheFactory {
 
-    private static final Logger log = LoggerFactory.getLogger(RefreshingCaches.class);
+    private static final Logger log = LoggerFactory.getLogger(RefreshingCacheFactory.class);
     private static final long WARN_EVERY_NANOS = Duration.ofMinutes(1).toNanos();
 
-    private RefreshingCaches() {
+    private RefreshingCacheFactory() {
     }
 
     /**
-     * Builds a cache following the rules above.
+     * Creates a cache following the rules above.
      *
      * @param name     what is cached, for log lines (e.g. {@code "news"})
      * @param ttl      how long a value is served without reloading; 0 disables caching
@@ -49,8 +49,8 @@ public final class RefreshingCaches {
      * @param loader   loads the value for a key; never returns {@code null}
      * @return the cache
      */
-    public static <K, V> AsyncLoadingCache<K, V> build(String name, Duration ttl, Duration keepFor, long maxSize,
-                                                       Executor executor, Ticker ticker, Function<K, V> loader) {
+    public static <K, V> AsyncLoadingCache<K, V> create(String name, Duration ttl, Duration keepFor, long maxSize,
+                                                        Executor executor, Ticker ticker, Function<K, V> loader) {
         Caffeine<Object, Object> builder = Caffeine.newBuilder()
                 .executor(executor)
                 .ticker(ticker)

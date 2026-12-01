@@ -4,7 +4,6 @@ import java.time.Instant;
 import java.util.List;
 
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -23,9 +22,8 @@ public class NewsClient {
     private final RestClient rest;
     private final ResilientCaller caller;
 
-    NewsClient(RestClient.Builder builder, JdkClientHttpRequestFactory factory, GameProperties properties,
-               ResilientCaller caller) {
-        this.rest = builder.requestFactory(factory).baseUrl(properties.external().newsUrl()).build();
+    NewsClient(RestClient.Builder builder, GameProperties properties, ResilientCaller caller) {
+        this.rest = builder.baseUrl(properties.external().newsUrl()).build();
         this.caller = caller;
     }
 

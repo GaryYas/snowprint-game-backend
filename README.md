@@ -134,7 +134,7 @@ controller through its service to its SQL.
 | `player` | `getPlayer`: controller, aggregation of our data and the other services, player SQL |
 | `leaderboard` | Leaderboard client; delivery of daily totals: `LeaderboardScorePublisher` (right after commit), `LeaderboardOutboxRepository` and `LeaderboardOutboxRelay` (background retries), `LeaderboardOutboxCleanup` (deletes finished rows of old days) |
 | `config` | Config client, in-memory config with its Postgres snapshot |
-| `cache` | `RefreshingCaches` (Caffeine caches with the freshness rules) and the caches for news, top list and names |
+| `cache` | `RefreshingCacheFactory` (Caffeine caches with the freshness rules) and the caches for news, top list and names |
 | `external` | News and Profile clients, `ResilientCaller` (timeouts, bulkhead, circuit breaker, retry), the shared HTTP client |
 | `security` | JWT authentication: token checks, "a player can only act as themselves" |
 | `api` | Uniform error responses |
@@ -231,11 +231,13 @@ changes is copied in memory per instance (Caffeine):
 | Display names | 60 s | Rarely change |
 | The player's own position | **never cached** | Must be fresh right after a battle |
 
-Rules (`RefreshingCaches`, plain Caffeine): a value older than its TTL is still served at once
-and reloaded in the background, so the next request gets the new one. Under steady traffic the
+Rules (`RefreshingCacheFactory`, plain Caffeine): a value older than its TTL is still served at
+once, and that read starts a reload in the background, so the next request gets the new one (there
+is no timer: without reads nothing is reloaded). Under steady traffic the
 reload starts within milliseconds of the TTL; after a quiet period one request can see an older
 value. If the reload fails, the **last known value** stays in use (for up to 10 minutes; display
-names for 24 hours, since an old name is better than none), so an outage degrades freshness, not
+names for 24 hours, since an old name is better than none; the config until a newer one loads,
+since old limits are better than refusing every battle), so an outage degrades freshness, not
 availability. A failed load is logged once a minute per cache. Concurrent misses share one load
 (no stampede). Every TTL is configurable; `0` means "always call the service".
 
@@ -325,6 +327,24 @@ Response of the update:
 
 `applied` says whether this update changed the board; `score` and `version` are what the board
 now stores; `position` is the player's rank including that score.
+
+Response of `getLeaderboardPosition` (the original returns only the position):
+
+```json
+{ "playerId": "alice", "position": 4, "score": 1800 }
+```
+
+- It also returns the player's **score**, which `getPlayer` shows in the player's own entry; without
+  it, the score would have to come from a second call.
+- A player with **no score on that day** gets `404`. The backend reads this as "not on the board"
+  (`leaderboard.player` is `null`, nothing is `degraded`); any other error counts as a failure.
+
+`getLeaderboard` returns `[{ "playerId": "alice", "score": 1800 }, …]` in rank order, as in the
+original, and fewer entries (or none) when the board is shorter than the range.
+
+The reads take `day` so that one `getPlayer` response describes one day: the start counts, the
+player's position and the top 10 all use the day `getPlayer` determined from our clock, even if the
+Leaderboard's clock has already passed midnight (or hasn't yet).
 
 **Battle endpoints use `POST`**, because they change state.
 

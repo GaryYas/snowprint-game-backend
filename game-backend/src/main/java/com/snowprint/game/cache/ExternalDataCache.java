@@ -21,7 +21,7 @@ import com.snowprint.game.external.ProfileClient;
 
 /**
  * Short-lived in-memory copies of other services' data that is the same for every player (news,
- * top list) or rarely changes (display names); freshness rules in {@link RefreshingCaches}. The
+ * top list) or rarely changes (display names); freshness rules in {@link RefreshingCacheFactory}. The
  * config has its own {@link com.snowprint.game.config.ConfigService}. Never cached: the player's
  * own leaderboard position (must be fresh) and our own data (Postgres is the source of truth).
  */
@@ -35,28 +35,29 @@ public class ExternalDataCache {
     private final AsyncLoadingCache<LocalDate, List<LeaderboardEntry>> top;
     /** Optional, because Caffeine doesn't cache {@code null}: a player without a name is cached too. */
     private final AsyncLoadingCache<String, Optional<String>> names;
+    private final int newsCount;
 
     ExternalDataCache(GameProperties properties, NewsClient newsClient, LeaderboardClient leaderboardClient,
                       ProfileClient profileClient, @Qualifier("applicationTaskExecutor") Executor executor) {
         GameProperties.Caches caches = properties.caches();
         int topSize = properties.player().topSize();
         Ticker ticker = Ticker.systemTicker();
-        this.news = RefreshingCaches.build("news", caches.news(), caches.maxStale(), 10, executor, ticker,
-                newsClient::fetchLatest);
-        this.top = RefreshingCaches.build("leaderboard.top", caches.top(), caches.maxStale(), 10, executor, ticker,
-                day -> leaderboardClient.fetchRange(1, topSize, day));
-        this.names = RefreshingCaches.build("names", caches.names(), KEEP_NAMES, caches.namesMaxSize(), executor,
-                ticker, playerId -> Optional.ofNullable(profileClient.fetchDisplayName(playerId)));
+        this.newsCount = properties.player().newsCount();
+        this.news = RefreshingCacheFactory.create("news", caches.news(), caches.maxStale(), 10, executor,
+                ticker, newsClient::fetchLatest);
+        this.top = RefreshingCacheFactory.create("leaderboard.top", caches.top(), caches.maxStale(), 10, executor,
+                ticker, day -> leaderboardClient.fetchRange(1, topSize, day));
+        this.names = RefreshingCacheFactory.create("names", caches.names(), KEEP_NAMES, caches.namesMaxSize(),
+                executor, ticker, profileClient::fetchDisplayName);
     }
 
     /**
-     * Returns the latest news, cached.
+     * Returns the latest {@code game.player.news-count} news items, cached.
      *
-     * @param count how many news items
      * @return a future with the news items, newest first
      */
-    public CompletableFuture<List<NewsItem>> latestNews(int count) {
-        return news.get(count);
+    public CompletableFuture<List<NewsItem>> latestNews() {
+        return news.get(newsCount);
     }
 
     /**
@@ -73,10 +74,10 @@ public class ExternalDataCache {
      * Returns a player's display name, cached.
      *
      * @param playerId the player
-     * @return a future with the display name ({@code null} if the service has none)
+     * @return a future with the display name, empty if the service has none
      */
-    public CompletableFuture<String> displayName(String playerId) {
-        return names.get(playerId).thenApply(name -> name.orElse(null));
+    public CompletableFuture<Optional<String>> displayName(String playerId) {
+        return names.get(playerId);
     }
 
     /** Forgets all cached news, top lists and names. For tests. */

@@ -1,6 +1,5 @@
 package com.snowprint.game.config;
 
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 
@@ -14,9 +13,8 @@ public class ConfigClient {
     private final RestClient rest;
     private final ResilientCaller caller;
 
-    ConfigClient(RestClient.Builder builder, JdkClientHttpRequestFactory factory, GameProperties properties,
-                 ResilientCaller caller) {
-        this.rest = builder.requestFactory(factory).baseUrl(properties.external().configUrl()).build();
+    ConfigClient(RestClient.Builder builder, GameProperties properties, ResilientCaller caller) {
+        this.rest = builder.baseUrl(properties.external().configUrl()).build();
         this.caller = caller;
     }
 

@@ -5,7 +5,7 @@ import java.util.UUID;
 
 import org.springframework.stereotype.Service;
 
-import com.snowprint.game.battle.BattleTransactions.CompletionOutcome;
+import com.snowprint.game.battle.BattleRepository.DailyTotal;
 import com.snowprint.game.config.ConfigService;
 import com.snowprint.game.common.ApiException;
 import com.snowprint.game.common.Ids;
@@ -21,13 +21,13 @@ public class BattleService {
 
     private final ConfigService configService;
     private final BattleTransactions transactions;
-    private final LeaderboardScorePublisher leaderboardSync;
+    private final LeaderboardScorePublisher publisher;
 
     BattleService(ConfigService configService, BattleTransactions transactions,
-                  LeaderboardScorePublisher leaderboardSync) {
+                  LeaderboardScorePublisher publisher) {
         this.configService = configService;
         this.transactions = transactions;
-        this.leaderboardSync = leaderboardSync;
+        this.publisher = publisher;
     }
 
     /**
@@ -75,9 +75,9 @@ public class BattleService {
         if (score < 0) {
             throw ApiException.badRequest("SCORE_OUT_OF_RANGE", "score must not be negative");
         }
-        CompletionOutcome outcome = transactions.completeBattle(playerId, battleId, score);
-        Optional<Integer> position = leaderboardSync.deliverDailyTotal(playerId, outcome.day(), outcome.total(), outcome.version());
-        return new CompleteBattleResponse(battleId, outcome.day(), outcome.total(), position.orElse(null),
+        DailyTotal total = transactions.completeBattle(playerId, battleId, score);
+        Optional<Integer> position = publisher.deliverDailyTotal(playerId, total.day(), total.total(), total.version());
+        return new CompleteBattleResponse(battleId, total.day(), total.total(), position.orElse(null),
                 position.isPresent() ? "DONE" : "PENDING");
     }
 }

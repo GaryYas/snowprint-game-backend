@@ -32,7 +32,6 @@ import com.snowprint.game.leaderboard.LeaderboardClient.LeaderboardPosition;
 import com.snowprint.game.external.NewsClient.NewsItem;
 import com.snowprint.game.leaderboard.LeaderboardClient;
 import com.snowprint.game.player.LeaderboardSlices.LeaderboardWindow;
-import com.snowprint.game.player.LeaderboardSlices.Ranked;
 import com.snowprint.game.player.PlayerStateService.PlayerState;
 import com.snowprint.game.player.GetPlayerResponse.LeaderboardView;
 import com.snowprint.game.player.GetPlayerResponse.LevelView;
@@ -55,7 +54,6 @@ public class PlayerService {
     private final LeaderboardClient leaderboard;
     private final Executor executor;
     private final Duration deadline;
-    private final int newsCount;
     private final int radius;
 
     PlayerService(PlayerStateService state, ConfigService configService, ExternalDataCache cache,
@@ -67,7 +65,6 @@ public class PlayerService {
         this.leaderboard = leaderboard;
         this.executor = executor;
         this.deadline = properties.player().deadline();
-        this.newsCount = properties.player().newsCount();
         this.radius = properties.player().aroundRadius();
     }
 
@@ -92,39 +89,39 @@ public class PlayerService {
 
         // Everything independent starts at once. Display names are looked up as soon as the list
         // they belong to arrives, so one slow service only degrades its own part.
-        CompletableFuture<GameConfig> configFuture = CompletableFuture.supplyAsync(configService::currentConfig, executor);
-        CompletableFuture<List<NewsItem>> newsFuture = cache.latestNews(newsCount);
-        CompletableFuture<List<Ranked>> topEntriesFuture =
+        CompletableFuture<GameConfig> configFuture =
+                CompletableFuture.supplyAsync(configService::currentConfig, executor);
+        CompletableFuture<List<NewsItem>> newsFuture = cache.latestNews();
+        CompletableFuture<List<LeaderboardPosition>> topEntriesFuture =
                 cache.topEntries(day).thenApply(entries -> LeaderboardSlices.ranked(entries, 1));
         CompletableFuture<LeaderboardWindow> windowFuture =
                 CompletableFuture.supplyAsync(() -> loadPlayerWindow(playerId, day), executor);
         CompletableFuture<Map<String, String>> ownNameFuture = namesOf(Stream.of(playerId));
         CompletableFuture<Map<String, String>> topNamesFuture =
-                topEntriesFuture.thenCompose(entries -> namesOf(entries.stream().map(Ranked::playerId)));
+                topEntriesFuture.thenCompose(entries -> namesOf(entries.stream().map(LeaderboardPosition::playerId)));
         CompletableFuture<Map<String, String>> windowNamesFuture =
-                windowFuture.thenCompose(w -> namesOf(w.entries().stream().map(Ranked::playerId)));
+                windowFuture.thenCompose(w -> namesOf(w.entries().stream().map(LeaderboardPosition::playerId)));
 
         GameConfig config = await(configFuture, deadlineNanos, "config", degraded);
         List<NewsItem> news = await(newsFuture, deadlineNanos, "news", degraded);
-        List<Ranked> topEntries = await(topEntriesFuture, deadlineNanos, "leaderboard.top", degraded);
+        List<LeaderboardPosition> topEntries = await(topEntriesFuture, deadlineNanos, "leaderboard.top", degraded);
         LeaderboardWindow window = await(windowFuture, deadlineNanos, "leaderboard.player", degraded);
 
         // Names of everyone shown, within the same deadline; a missing list is already reported.
+        List<String> shownIds = new ArrayList<>(List.of(playerId));
         List<CompletableFuture<Map<String, String>>> nameParts = new ArrayList<>(List.of(ownNameFuture));
         if (topEntries != null) {
             nameParts.add(topNamesFuture);
+            topEntries.forEach(entry -> shownIds.add(entry.playerId()));
         }
         if (window != null) {
             nameParts.add(windowNamesFuture);
+            window.entries().forEach(entry -> shownIds.add(entry.playerId()));
         }
         await(CompletableFuture.allOf(nameParts.toArray(CompletableFuture[]::new)), deadlineNanos, "names", degraded);
         Map<String, String> namesByPlayerId = new HashMap<>();
         nameParts.forEach(part -> namesByPlayerId.putAll(part.getNow(Map.of())));
-        Stream<String> shown = Stream.of(Stream.of(playerId),
-                        topEntries == null ? Stream.<String>empty() : topEntries.stream().map(Ranked::playerId),
-                        window == null ? Stream.<String>empty() : window.entries().stream().map(Ranked::playerId))
-                .flatMap(ids -> ids);
-        if (shown.anyMatch(id -> !namesByPlayerId.containsKey(id))) {
+        if (!namesByPlayerId.keySet().containsAll(shownIds)) {
             degraded.add("names");
         }
 
@@ -152,22 +149,21 @@ public class PlayerService {
             position = leaderboard.fetchPosition(playerId, day);
         }
         return position
-                .map(p -> new LeaderboardWindow(new Ranked(playerId, p.position(), p.score()), List.of()))
+                .map(p -> new LeaderboardWindow(p, List.of()))
                 .orElse(LeaderboardWindow.NONE);
     }
 
-    /** Names for all ids, looked up in parallel; a failed lookup just leaves that name out. */
+    /**
+     * Names for all ids, looked up in parallel. A player without a name, or whose lookup failed,
+     * is left out of the map.
+     */
     private CompletableFuture<Map<String, String>> namesOf(Stream<String> ids) {
-        Map<String, CompletableFuture<String>> lookups = new LinkedHashMap<>();
-        ids.distinct().forEach(id -> lookups.put(id, cache.displayName(id).exceptionally(failure -> null)));
+        Map<String, CompletableFuture<Optional<String>>> lookups = new LinkedHashMap<>();
+        ids.distinct().forEach(id -> lookups.put(id, cache.displayName(id).exceptionally(failure -> Optional.empty())));
         return CompletableFuture.allOf(lookups.values().toArray(CompletableFuture[]::new))
                 .thenApply(done -> {
                     Map<String, String> namesByPlayerId = new HashMap<>();
-                    lookups.forEach((id, lookup) -> {
-                        if (lookup.join() != null) {
-                            namesByPlayerId.put(id, lookup.join());
-                        }
-                    });
+                    lookups.forEach((id, lookup) -> lookup.join().ifPresent(name -> namesByPlayerId.put(id, name)));
                     return namesByPlayerId;
                 });
     }
@@ -187,19 +183,19 @@ public class PlayerService {
                 .toList();
     }
 
-    private static LeaderboardView leaderboardView(LocalDate day, List<Ranked> topEntries, LeaderboardWindow window,
-                                                   Map<String, String> namesByPlayerId) {
+    private static LeaderboardView leaderboardView(LocalDate day, List<LeaderboardPosition> topEntries,
+                                                   LeaderboardWindow window, Map<String, String> namesByPlayerId) {
         RankedEntry player = window == null || window.own() == null ? null : named(window.own(), namesByPlayerId);
         List<RankedEntry> around = window == null ? null : named(window.entries(), namesByPlayerId);
         List<RankedEntry> top = topEntries == null ? null : named(topEntries, namesByPlayerId);
         return new LeaderboardView(day, player, around, top);
     }
 
-    private static List<RankedEntry> named(List<Ranked> ranked, Map<String, String> namesByPlayerId) {
+    private static List<RankedEntry> named(List<LeaderboardPosition> ranked, Map<String, String> namesByPlayerId) {
         return ranked.stream().map(r -> named(r, namesByPlayerId)).toList();
     }
 
-    private static RankedEntry named(Ranked r, Map<String, String> namesByPlayerId) {
+    private static RankedEntry named(LeaderboardPosition r, Map<String, String> namesByPlayerId) {
         return new RankedEntry(r.playerId(), r.position(), r.score(), namesByPlayerId.get(r.playerId()));
     }
 

@@ -24,14 +24,14 @@ public class LeaderboardOutboxCleanup {
 
     private static final Logger log = LoggerFactory.getLogger(LeaderboardOutboxCleanup.class);
 
-    private final LeaderboardOutboxRepository syncs;
+    private final LeaderboardOutboxRepository outbox;
     private final Clock clock;
     private final GameProperties.Sync settings;
     private final Counter deleted;
 
-    LeaderboardOutboxCleanup(LeaderboardOutboxRepository syncs, Clock clock, GameProperties properties,
+    LeaderboardOutboxCleanup(LeaderboardOutboxRepository outbox, Clock clock, GameProperties properties,
                              MeterRegistry meters) {
-        this.syncs = syncs;
+        this.outbox = outbox;
         this.clock = clock;
         this.settings = properties.sync();
         this.deleted = meters.counter("leaderboard.outbox.cleanup.deleted");
@@ -60,7 +60,7 @@ public class LeaderboardOutboxCleanup {
         int total = 0;
         int batch;
         do {
-            batch = syncs.deleteFinishedBefore(before, settings.cleanupBatchSize());
+            batch = outbox.deleteFinishedBefore(before, settings.cleanupBatchSize());
             total += batch;
         } while (batch == settings.cleanupBatchSize());
         if (total > 0) {

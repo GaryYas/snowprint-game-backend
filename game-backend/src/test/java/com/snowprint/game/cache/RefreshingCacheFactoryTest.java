@@ -24,7 +24,7 @@ import com.github.benmanes.caffeine.cache.Ticker;
  * The freshness rules, with a fake clock and an executor that runs the queued loads only when the
  * test says so: no test sleeps, and "in the background" is explicit.
  */
-class RefreshingCachesTest {
+class RefreshingCacheFactoryTest {
 
     private static final Duration TTL = Duration.ofSeconds(10);
     private static final Duration KEEP_FOR = Duration.ofMinutes(10);
@@ -44,7 +44,7 @@ class RefreshingCachesTest {
     };
 
     private final AsyncLoadingCache<String, String> cache =
-            RefreshingCaches.build("test", TTL, KEEP_FOR, 10, executor, ticker, loader);
+            RefreshingCacheFactory.create("test", TTL, KEEP_FOR, 10, executor, ticker, loader);
 
     @Test
     void servesFromMemoryWithinTheTtl() throws Exception {
@@ -98,7 +98,7 @@ class RefreshingCachesTest {
     @Test
     void aZeroTtlAlwaysLoads() throws Exception {
         AsyncLoadingCache<String, String> uncached =
-                RefreshingCaches.build("test", Duration.ZERO, KEEP_FOR, 10, executor, ticker, loader);
+                RefreshingCacheFactory.create("test", Duration.ZERO, KEEP_FOR, 10, executor, ticker, loader);
 
         assertThat(get(uncached)).isEqualTo("v1");
         assertThat(get(uncached)).isEqualTo("v2");

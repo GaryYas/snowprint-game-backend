@@ -3,7 +3,6 @@ package com.snowprint.game.battle;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.util.Optional;
-import java.util.OptionalInt;
 import java.util.UUID;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -18,7 +17,8 @@ import com.snowprint.game.common.GameDay;
 @Repository
 public class BattleRepository {
 
-    public record DailyTotal(long total, long version) {
+    /** The player's total for a day and its version (increases with every change). */
+    public record DailyTotal(LocalDate day, long total, long version) {
     }
 
     /** A battle found by its idempotency key. */
@@ -48,7 +48,7 @@ public class BattleRepository {
      * @param max      the level's daily limit
      * @return the new count, or empty if the daily limit is already reached
      */
-    public OptionalInt incrementStartsIfBelow(String playerId, int levelId, LocalDate day, int max) {
+    public Optional<Integer> incrementStartsIfBelow(String playerId, int levelId, LocalDate day, int max) {
         return jdbc.sql("""
                 INSERT INTO daily_level_starts (player_id, level_id, day, count)
                 SELECT :p, :l, :d, 1 WHERE :max > 0
@@ -62,9 +62,7 @@ public class BattleRepository {
                 .param("d", day)
                 .param("max", max)
                 .query(Integer.class)
-                .optional()
-                .map(OptionalInt::of)
-                .orElse(OptionalInt.empty());
+                .optional();
     }
 
     /**
@@ -166,14 +164,14 @@ public class BattleRepository {
      * @param playerId the player
      * @param day      the game day
      * @param score    the score to add
-     * @return the new total and its version
+     * @return the day, the new total and its version
      */
     public DailyTotal addToDailyTotal(String playerId, LocalDate day, int score) {
         return jdbc.sql("""
                 INSERT INTO daily_score (player_id, day, total, version) VALUES (:p, :d, :score, 1)
                 ON CONFLICT (player_id, day)
                 DO UPDATE SET total = daily_score.total + EXCLUDED.total, version = daily_score.version + 1
-                RETURNING total, version
+                RETURNING day, total, version
                 """)
                 .param("p", playerId)
                 .param("d", day)
@@ -187,10 +185,10 @@ public class BattleRepository {
      *
      * @param playerId the player
      * @param day      the game day
-     * @return the total and its version, or empty if the player has no score that day
+     * @return the day, the total and its version, or empty if the player has no score that day
      */
     public Optional<DailyTotal> findDailyTotal(String playerId, LocalDate day) {
-        return jdbc.sql("SELECT total, version FROM daily_score WHERE player_id = :p AND day = :d")
+        return jdbc.sql("SELECT day, total, version FROM daily_score WHERE player_id = :p AND day = :d")
                 .param("p", playerId)
                 .param("d", day)
                 .query(DailyTotal.class)

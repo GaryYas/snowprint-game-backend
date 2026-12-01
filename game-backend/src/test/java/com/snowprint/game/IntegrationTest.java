@@ -40,6 +40,7 @@ import com.github.tomakehurst.wiremock.core.WireMockConfiguration;
 import com.snowprint.game.config.ConfigService;
 import com.snowprint.game.cache.ExternalDataCache;
 import com.snowprint.game.external.ResilientCaller;
+import com.snowprint.game.player.PlayerRepository;
 
 /**
  * Base for integration tests: the real application against a real Postgres (Testcontainers,
@@ -95,6 +96,8 @@ public abstract class IntegrationTest {
     private ConfigService configService;
     @Autowired
     private ResilientCaller resilience;
+    @Autowired
+    private PlayerRepository players;
 
     @BeforeEach
     void resetState() {
@@ -153,6 +156,16 @@ public abstract class IntegrationTest {
     protected ResponseEntity<JsonNode> getPlayer(String playerId) {
         return http.exchange("/getPlayer/{p}", HttpMethod.GET, new HttpEntity<>(authorized(playerId)), JsonNode.class,
                 playerId);
+    }
+
+    /** Forgets the config held in memory, as after a restart. */
+    protected void forgetConfig() {
+        configService.invalidateCache();
+    }
+
+    /** Creates the player row directly, for tests that write outbox rows without a battle. */
+    protected void createPlayer(String playerId) {
+        players.createOrTouch(playerId, clock.instant());
     }
 
     /** Headers with a valid access token for the player, issued now (by the test clock). */

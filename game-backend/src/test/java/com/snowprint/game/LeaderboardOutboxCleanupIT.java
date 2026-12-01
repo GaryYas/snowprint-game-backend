@@ -38,9 +38,7 @@ class LeaderboardOutboxCleanupIT extends IntegrationTest {
     }
 
     private void outboxRow(String playerId, LocalDate day, long version, long syncedVersion, boolean abandoned) {
-        jdbc.sql("INSERT INTO player (id, created_at, last_active) VALUES (:p, now(), now())")
-                .param("p", playerId)
-                .update();
+        createPlayer(playerId);
         jdbc.sql("""
                 INSERT INTO leaderboard_sync (player_id, day, total, version, synced_version, next_attempt_at, abandoned_at)
                 VALUES (:p, :d, 100, :v, :s, now(), CASE WHEN :abandoned THEN now() END)

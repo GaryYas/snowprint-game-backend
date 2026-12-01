@@ -5,7 +5,6 @@ import java.util.List;
 import java.util.Optional;
 
 import org.springframework.core.ParameterizedTypeReference;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
@@ -24,6 +23,10 @@ public class LeaderboardClient {
     public record LeaderboardEntry(String playerId, long score) {
     }
 
+    /**
+     * A player's position and score on a day's board: as answered by the Leaderboard, or computed
+     * from a range (see {@code LeaderboardSlices}).
+     */
     public record LeaderboardPosition(String playerId, int position, long score) {
     }
 
@@ -38,9 +41,8 @@ public class LeaderboardClient {
     private final RestClient rest;
     private final ResilientCaller caller;
 
-    LeaderboardClient(RestClient.Builder builder, JdkClientHttpRequestFactory factory, GameProperties properties,
-                      ResilientCaller caller) {
-        this.rest = builder.requestFactory(factory).baseUrl(properties.external().leaderboardUrl()).build();
+    LeaderboardClient(RestClient.Builder builder, GameProperties properties, ResilientCaller caller) {
+        this.rest = builder.baseUrl(properties.external().leaderboardUrl()).build();
         this.caller = caller;
     }
 

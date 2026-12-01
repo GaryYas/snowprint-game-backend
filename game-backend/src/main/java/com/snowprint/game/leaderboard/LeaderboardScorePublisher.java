@@ -18,11 +18,11 @@ public class LeaderboardScorePublisher {
     private static final Logger log = LoggerFactory.getLogger(LeaderboardScorePublisher.class);
 
     private final LeaderboardClient leaderboard;
-    private final LeaderboardOutboxRepository syncs;
+    private final LeaderboardOutboxRepository outbox;
 
-    LeaderboardScorePublisher(LeaderboardClient leaderboard, LeaderboardOutboxRepository syncs) {
+    LeaderboardScorePublisher(LeaderboardClient leaderboard, LeaderboardOutboxRepository outbox) {
         this.leaderboard = leaderboard;
-        this.syncs = syncs;
+        this.outbox = outbox;
     }
 
     /**
@@ -43,7 +43,7 @@ public class LeaderboardScorePublisher {
             log.warn("Leaderboard update for {} on {} failed, relay will retry: {}", playerId, day, e.toString());
             return Optional.empty();
         }
-        syncs.markSynced(playerId, day, version);
+        outbox.markSynced(playerId, day, version);
         return Optional.of(position);
     }
 }

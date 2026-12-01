@@ -6,9 +6,8 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
-import java.util.List;
+import java.util.Arrays;
 import java.util.Objects;
-import java.util.regex.Pattern;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -27,6 +26,7 @@ import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator;
+import org.springframework.security.oauth2.jwt.JwtAudienceValidator;
 import org.springframework.security.oauth2.jwt.JwtClaimNames;
 import org.springframework.security.oauth2.jwt.JwtClaimValidator;
 import org.springframework.security.oauth2.jwt.JwtDecoder;
@@ -41,6 +41,8 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.authentication.AuthenticationEntryPointFailureHandler;
+import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
+import org.springframework.security.web.util.matcher.RequestMatcher;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.nimbusds.jose.JOSEObjectType;
@@ -72,7 +74,11 @@ import jakarta.servlet.http.HttpServletResponse;
 class SecurityConfig {
 
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
-    private static final Pattern GAME_ROUTE = Pattern.compile("/(getPlayer|startBattle|completeBattle)/");
+    /** The game endpoints: open only to the player named in the URL. */
+    private static final RequestMatcher[] GAME_ROUTES = Arrays.stream(new String[] {
+                    "/getPlayer/{playerId}", "/startBattle/{playerId}/**", "/completeBattle/{playerId}/**"})
+            .map(PathPatternRequestMatcher.withDefaults()::matcher)
+            .toArray(RequestMatcher[]::new);
     private static final Duration KEY_CACHE_TTL = Duration.ofMinutes(5);
     private static final Duration KEY_OUTAGE_TOLERANCE = Duration.ofHours(24);
     private static final int KEY_SET_SIZE_LIMIT = 50 * 1024;
@@ -131,13 +137,14 @@ class SecurityConfig {
                 new JwtClaimValidator<Instant>(JwtClaimNames.EXP, Objects::nonNull),   // no token valid forever
                 new JwtIssuerValidator(security.issuer()),
                 new JwtClaimValidator<String>(JwtClaimNames.SUB, sub -> sub != null && !sub.isBlank()),
-                new JwtClaimValidator<List<String>>(JwtClaimNames.AUD,
-                        aud -> aud != null && aud.contains(security.audience()))));
+                new JwtAudienceValidator(security.audience())));
         return decoder;
     }
 
     /**
-     * The security rules of the HTTP API.
+     * The security rules of the HTTP API: the game routes ({@code GAME_ROUTES}) only for the
+     * player named in the URL, health and metrics open, everything else denied. A denied request
+     * gets 403 {@code PLAYER_MISMATCH} on a game route and 403 {@code ACCESS_DENIED} elsewhere.
      *
      * @param http       Spring Security's builder
      * @param properties the security settings
@@ -159,20 +166,16 @@ class SecurityConfig {
 
         AuthenticationEntryPoint unauthenticated = new ProblemEntryPoint(json);
         AccessDeniedHandler denied = (request, response, e) -> {
-            if (GAME_ROUTE.matcher(request.getRequestURI()).lookingAt()) {
-                writeProblem(request, response, json, HttpStatus.FORBIDDEN, "PLAYER_MISMATCH",
-                        "the access token belongs to another player");
-            } else {
-                writeProblem(request, response, json, HttpStatus.FORBIDDEN, "ACCESS_DENIED",
-                        "this route is not available");
-            }
+            boolean gameRoute = Arrays.stream(GAME_ROUTES).anyMatch(route -> route.matches(request));
+            writeProblem(request, response, json, HttpStatus.FORBIDDEN,
+                    gameRoute ? "PLAYER_MISMATCH" : "ACCESS_DENIED",
+                    gameRoute ? "the access token belongs to another player" : "this route is not available");
         };
         return http
                 .authorizeHttpRequests(requests -> requests
                         // Health and metrics: in production on a separate, internal management port.
                         .requestMatchers("/actuator/**", "/error").permitAll()
-                        .requestMatchers("/getPlayer/{playerId}", "/startBattle/{playerId}/**",
-                                "/completeBattle/{playerId}/**").access(ownPlayer())
+                        .requestMatchers(GAME_ROUTES).access(ownPlayer())
                         // Allowlist: a new route is closed until it gets its own rule here.
                         .anyRequest().denyAll())
                 .oauth2ResourceServer(server -> server

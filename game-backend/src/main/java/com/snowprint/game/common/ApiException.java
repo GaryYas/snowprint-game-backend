@@ -15,6 +15,15 @@ public class ApiException extends ErrorResponseException {
     }
 
     /**
+     * No stack trace: these are expected outcomes (e.g. 429 on every start over the limit), rendered
+     * as response bodies and never logged with a trace, so capturing one would be wasted work.
+     */
+    @Override
+    public synchronized Throwable fillInStackTrace() {
+        return this;
+    }
+
+    /**
      * Builds the problem detail body used for all client-visible errors.
      *
      * @param status the HTTP status

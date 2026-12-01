@@ -27,8 +27,8 @@ public record GameProperties(Battle battle, Player player, External external, Ca
      * Base URLs and protection settings for the four external services.
      *
      * @param readTimeout           per-call response timeout
-     * @param callDeadline          how long a request waits for the game config before using the
-     *                              last known config
+     * @param callDeadline          how long a request waits for the game config when none is in
+     *                              memory, before falling back to the snapshot in Postgres
      * @param bulkheadMaxConcurrent maximum concurrent calls per service; more fail fast
      */
     public record External(String leaderboardUrl, String profileUrl, String newsUrl, String configUrl,
@@ -39,25 +39,25 @@ public record GameProperties(Battle battle, Player player, External external, Ca
     /**
      * Freshness of in-memory copies of other services' data: a value older than its TTL is
      * reloaded in the background; {@code 0} disables a cache. If reloading fails, the last known
-     * value stays in use for up to {@code maxStale} (display names: 24 h).
+     * value stays in use for up to {@code maxStale} (display names: 24 h; the config: until a newer
+     * one loads).
      */
     public record Caches(Duration config, Duration news, Duration top, Duration names, Duration maxStale,
                          long namesMaxSize) {
     }
 
     /**
-     * Delivery of daily totals to the Leaderboard.
+     * Delivery of daily totals to the Leaderboard. {@code relay-interval} and
+     * {@code cleanup-interval} are read directly by the {@code @Scheduled} jobs.
      *
      * @param relayEnabled      the background relay (disabled in tests, which trigger it explicitly)
      * @param claimTimeout      a claimed row is retried by another instance if not finished by then
      * @param giveUpAfter       updates for a day older than this are abandoned (logged and counted);
      *                          the cleanup deletes finished rows of such days
-     * @param cleanupInterval   how often finished rows of old days are deleted
      * @param cleanupBatchSize  rows deleted per statement, so one cleanup never holds many locks
      */
-    public record Sync(boolean relayEnabled, Duration relayInterval, int batchSize, Duration claimTimeout,
-                       Duration maxBackoff, Duration giveUpAfter, Duration cleanupInterval,
-                       int cleanupBatchSize) {
+    public record Sync(boolean relayEnabled, int batchSize, Duration claimTimeout, Duration maxBackoff,
+                       Duration giveUpAfter, int cleanupBatchSize) {
     }
 
     /**

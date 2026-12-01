@@ -11,17 +11,12 @@ import java.util.ArrayList;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import com.snowprint.game.config.ConfigService;
 
 class GetPlayerIT extends IntegrationTest {
-
-    @Autowired
-    private ConfigService configService;
 
     @Test
     void createsANewPlayerAndReturnsLevelsNewsAndAnEmptyLeaderboard() {
@@ -92,7 +87,7 @@ class GetPlayerIT extends IntegrationTest {
     @Test
     void whenConfigIsDownTheLastSnapshotIsUsed() {
         getPlayer("p1");                      // loads config once and stores the snapshot
-        configService.invalidateCache();           // e.g. after a restart: nothing in memory
+        forgetConfig();                       // e.g. after a restart: nothing in memory
         SERVICES.stubFor(get(urlPathEqualTo("/getConfig")).willReturn(serviceUnavailable()));
 
         JsonNode body = getPlayer("p1").getBody();
