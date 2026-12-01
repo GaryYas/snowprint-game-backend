@@ -32,7 +32,8 @@ class AuthController {
     }
 
     /**
-     * Publishes the public key the game backend uses to verify tokens (fetched once and cached there).
+     * Publishes the public key the game backend uses to verify tokens (cached there and refreshed
+     * in the background).
      *
      * @return the JWK set
      */

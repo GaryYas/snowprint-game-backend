@@ -3,12 +3,15 @@ package com.snowprint.game.cache;
 import java.time.Duration;
 import java.time.LocalDate;
 import java.util.List;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
 
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Component;
 
+import com.github.benmanes.caffeine.cache.AsyncLoadingCache;
+import com.github.benmanes.caffeine.cache.Ticker;
 import com.snowprint.game.common.GameProperties;
 import com.snowprint.game.leaderboard.LeaderboardClient.LeaderboardEntry;
 import com.snowprint.game.external.NewsClient.NewsItem;
@@ -18,29 +21,32 @@ import com.snowprint.game.external.ProfileClient;
 
 /**
  * Short-lived in-memory copies of other services' data that is the same for every player (news,
- * top list) or rarely changes (display names); freshness rules in {@link RefreshingCache}. The
- * config has its own {@link ConfigService}. Never cached: the player's own leaderboard position
- * (must be fresh) and our own data (Postgres is the source of truth).
+ * top list) or rarely changes (display names); freshness rules in {@link RefreshingCaches}. The
+ * config has its own {@link com.snowprint.game.config.ConfigService}. Never cached: the player's
+ * own leaderboard position (must be fresh) and our own data (Postgres is the source of truth).
  */
 @Component
 public class ExternalDataCache {
 
+    /** Names rarely change, and during a Profile outage an old name is better than none. */
     private static final Duration KEEP_NAMES = Duration.ofHours(24);
 
-    private final RefreshingCache<Integer, List<NewsItem>> news;
-    private final RefreshingCache<LocalDate, List<LeaderboardEntry>> top;
-    private final RefreshingCache<String, String> names;
+    private final AsyncLoadingCache<Integer, List<NewsItem>> news;
+    private final AsyncLoadingCache<LocalDate, List<LeaderboardEntry>> top;
+    /** Optional, because Caffeine doesn't cache {@code null}: a player without a name is cached too. */
+    private final AsyncLoadingCache<String, Optional<String>> names;
 
     ExternalDataCache(GameProperties properties, NewsClient newsClient, LeaderboardClient leaderboardClient,
                       ProfileClient profileClient, @Qualifier("applicationTaskExecutor") Executor executor) {
         GameProperties.Caches caches = properties.caches();
         int topSize = properties.player().topSize();
-        this.news = new RefreshingCache<>(caches.news(), caches.refreshWait(), caches.maxStale(), 10, executor,
+        Ticker ticker = Ticker.systemTicker();
+        this.news = RefreshingCaches.build("news", caches.news(), caches.maxStale(), 10, executor, ticker,
                 newsClient::fetchLatest);
-        this.top = new RefreshingCache<>(caches.top(), caches.refreshWait(), caches.maxStale(), 10, executor,
+        this.top = RefreshingCaches.build("leaderboard.top", caches.top(), caches.maxStale(), 10, executor, ticker,
                 day -> leaderboardClient.fetchRange(1, topSize, day));
-        this.names = new RefreshingCache<>(caches.names(), caches.refreshWait(), KEEP_NAMES, caches.namesMaxSize(), executor,
-                profileClient::fetchDisplayName);
+        this.names = RefreshingCaches.build("names", caches.names(), KEEP_NAMES, caches.namesMaxSize(), executor,
+                ticker, playerId -> Optional.ofNullable(profileClient.fetchDisplayName(playerId)));
     }
 
     /**
@@ -70,13 +76,13 @@ public class ExternalDataCache {
      * @return a future with the display name ({@code null} if the service has none)
      */
     public CompletableFuture<String> displayName(String playerId) {
-        return names.get(playerId);
+        return names.get(playerId).thenApply(name -> name.orElse(null));
     }
 
     /** Forgets all cached news, top lists and names. For tests. */
     public void invalidateAll() {
-        news.invalidateAll();
-        top.invalidateAll();
-        names.invalidateAll();
+        news.synchronous().invalidateAll();
+        top.synchronous().invalidateAll();
+        names.synchronous().invalidateAll();
     }
 }

@@ -1,22 +1,28 @@
 package com.snowprint.game.security;
 
 import java.io.IOException;
+import java.net.MalformedURLException;
 import java.net.URI;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ProblemDetail;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.security.authentication.AuthenticationServiceException;
 import org.springframework.security.authorization.AuthorizationDecision;
 import org.springframework.security.authorization.AuthorizationManager;
 import org.springframework.security.config.Customizer;
+import org.springframework.security.config.ObjectPostProcessor;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.AuthenticationException;
@@ -29,13 +35,23 @@ import org.springframework.security.oauth2.jwt.JwtTimestampValidator;
 import org.springframework.security.oauth2.jwt.NimbusJwtDecoder;
 import org.springframework.security.oauth2.server.resource.authentication.JwtAuthenticationToken;
 import org.springframework.security.oauth2.server.resource.web.BearerTokenAuthenticationEntryPoint;
+import org.springframework.security.oauth2.server.resource.web.authentication.BearerTokenAuthenticationFilter;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.access.AccessDeniedHandler;
 import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
-import org.springframework.web.client.RestTemplate;
+import org.springframework.security.web.authentication.AuthenticationEntryPointFailureHandler;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.nimbusds.jose.JOSEObjectType;
+import com.nimbusds.jose.JWSAlgorithm;
+import com.nimbusds.jose.jwk.source.JWKSource;
+import com.nimbusds.jose.jwk.source.JWKSourceBuilder;
+import com.nimbusds.jose.proc.DefaultJOSEObjectTypeVerifier;
+import com.nimbusds.jose.proc.JWSVerificationKeySelector;
+import com.nimbusds.jose.proc.SecurityContext;
+import com.nimbusds.jose.util.DefaultResourceRetriever;
+import com.nimbusds.jwt.proc.DefaultJWTProcessor;
 import com.snowprint.game.common.ApiException;
 import com.snowprint.game.common.GameProperties;
 
@@ -47,35 +63,67 @@ import jakarta.servlet.http.HttpServletResponse;
  * JWT authentication (OAuth2 resource server). Every game endpoint needs a valid access token
  * from the identity provider, and the token's subject must be the {@code playerId} in the URL:
  * a player can only act as themselves. Tokens are verified locally with the provider's public
- * key, which is fetched once and cached, so there is no call to the provider per request.
+ * keys, which are cached and refreshed in the background, so there is no call to the provider
+ * per request and a provider outage doesn't stop verification.
  * Stateless: no sessions, no cookies, so no CSRF protection is needed. Can be switched off with
  * {@code game.security.enabled=false}.
  */
 @Configuration
 class SecurityConfig {
 
+    private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
     private static final Pattern GAME_ROUTE = Pattern.compile("/(getPlayer|startBattle|completeBattle)/");
+    private static final Duration KEY_CACHE_TTL = Duration.ofMinutes(5);
+    private static final Duration KEY_OUTAGE_TOLERANCE = Duration.ofHours(24);
+    private static final int KEY_SET_SIZE_LIMIT = 50 * 1024;
 
     /**
-     * Verifies a token's signature with the provider's public keys, and its issuer and lifetime
-     * against our clock (with the default 60 s tolerance for clock differences). The token must
-     * name a player ({@code sub}) and be meant for this API ({@code aud}): a token the same provider
-     * issued for another service is refused.
-     * <p>
-     * The public keys are fetched with the same connect and read timeouts as every other external
-     * call, so a slow provider can't hold requests.
+     * The provider's public keys: cached for 5 minutes and refreshed in the background shortly
+     * before they expire, so requests don't wait on the provider. If the provider is down, the
+     * last fetched keys stay in use for up to 24 h instead of failing every request. A token naming
+     * an unknown key (e.g. after key rotation) fetches the keys again. Fetched with the same
+     * connect and read timeouts as every other external call, so a slow provider can't hold
+     * requests. A bean of its own so Spring closes it (and its refresh thread) on shutdown.
      *
-     * @param properties     the security settings
-     * @param clock          the application clock
-     * @param requestFactory the HTTP client with timeouts, shared with the external clients
+     * @param properties the security and external-call settings
+     * @return the key source used to verify token signatures
+     * @throws MalformedURLException if the configured key URL is invalid
+     */
+    @Bean
+    JWKSource<SecurityContext> jwtSigningKeys(GameProperties properties) throws MalformedURLException {
+        GameProperties.External external = properties.external();
+        int connectMillis = (int) external.connectTimeout().toMillis();
+        int readMillis = (int) external.readTimeout().toMillis();
+        return JWKSourceBuilder.<SecurityContext>create(
+                        URI.create(properties.security().jwkSetUri()).toURL(),
+                        new DefaultResourceRetriever(connectMillis, readMillis, KEY_SET_SIZE_LIMIT))
+                .cache(KEY_CACHE_TTL.toMillis(), connectMillis + readMillis)
+                .refreshAheadCache(true)
+                .outageTolerant(KEY_OUTAGE_TOLERANCE.toMillis())
+                .rateLimited(false)
+                .build();
+    }
+
+    /**
+     * Verifies a token's signature (RS256) with the provider's public keys, and its issuer and
+     * lifetime against our clock (with the default 60 s tolerance for clock differences). The token
+     * must name a player ({@code sub}) and be meant for this API ({@code aud}): a token the same
+     * provider issued for another service is refused.
+     *
+     * @param properties the security settings
+     * @param clock      the application clock
+     * @param keys       the provider's public keys
      * @return the decoder used by the resource server
      */
     @Bean
-    JwtDecoder jwtDecoder(GameProperties properties, Clock clock, JdkClientHttpRequestFactory requestFactory) {
+    JwtDecoder jwtDecoder(GameProperties properties, Clock clock, JWKSource<SecurityContext> keys) {
         GameProperties.Security security = properties.security();
-        NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(security.jwkSetUri())
-                .restOperations(new RestTemplate(requestFactory))
-                .build();
+        // The same processor Spring's NimbusJwtDecoder builder makes, with our key source.
+        DefaultJWTProcessor<SecurityContext> processor = new DefaultJWTProcessor<>();
+        processor.setJWSTypeVerifier(new DefaultJOSEObjectTypeVerifier<>(JOSEObjectType.JWT, null));
+        processor.setJWSKeySelector(new JWSVerificationKeySelector<>(JWSAlgorithm.RS256, keys));
+        processor.setJWTClaimsSetVerifier((claims, context) -> { });   // claims are checked by the validators below
+        NimbusJwtDecoder decoder = new NimbusJwtDecoder(processor);
         JwtTimestampValidator lifetime = new JwtTimestampValidator();
         lifetime.setClock(clock);
         decoder.setJwtValidator(new DelegatingOAuth2TokenValidator<>(
@@ -130,7 +178,18 @@ class SecurityConfig {
                 .oauth2ResourceServer(server -> server
                         .jwt(Customizer.withDefaults())
                         .authenticationEntryPoint(unauthenticated)
-                        .accessDeniedHandler(denied))
+                        .accessDeniedHandler(denied)
+                        // By default Spring rethrows a token that couldn't be checked, which ends up as
+                        // Boot's generic 500. Send it to our entry point instead.
+                        .withObjectPostProcessor(new ObjectPostProcessor<BearerTokenAuthenticationFilter>() {
+                            @Override
+                            public <O extends BearerTokenAuthenticationFilter> O postProcess(O filter) {
+                                var failures = new AuthenticationEntryPointFailureHandler(unauthenticated);
+                                failures.setRethrowAuthenticationServiceException(false);
+                                filter.setAuthenticationFailureHandler(failures);
+                                return filter;
+                            }
+                        }))
                 .exceptionHandling(errors -> errors
                         .authenticationEntryPoint(unauthenticated)
                         .accessDeniedHandler(denied))
@@ -144,13 +203,23 @@ class SecurityConfig {
                         && Objects.equals(token.getName(), context.getVariables().get("playerId")));
     }
 
-    /** 401 with {@code WWW-Authenticate: Bearer ...} as the standard requires, and our error body. */
+    /**
+     * 401 with {@code WWW-Authenticate: Bearer ...} as the standard requires, and our error body;
+     * 503 {@code AUTH_UNAVAILABLE} when the token couldn't be checked at all (our outage, not a bad token).
+     */
     private record ProblemEntryPoint(ObjectMapper json) implements AuthenticationEntryPoint {
         private static final AuthenticationEntryPoint BEARER = new BearerTokenAuthenticationEntryPoint();
 
         @Override
         public void commence(HttpServletRequest request, HttpServletResponse response,
                              AuthenticationException e) throws IOException, ServletException {
+            if (e instanceof AuthenticationServiceException) {
+                log.error("Access tokens can't be verified: {}", e.getMessage());
+                response.setHeader(HttpHeaders.RETRY_AFTER, "1");
+                writeProblem(request, response, json, HttpStatus.SERVICE_UNAVAILABLE, "AUTH_UNAVAILABLE",
+                        "access tokens can't be verified right now; retry shortly");
+                return;
+            }
             BEARER.commence(request, response, e);
             writeProblem(request, response, json, HttpStatus.UNAUTHORIZED, "UNAUTHENTICATED",
                     "a valid access token is required (Authorization: Bearer <token>)");

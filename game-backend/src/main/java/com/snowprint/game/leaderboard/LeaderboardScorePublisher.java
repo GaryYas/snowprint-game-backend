@@ -7,8 +7,6 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
-import com.snowprint.game.leaderboard.LeaderboardClient;
-
 /**
  * Delivers daily totals to the Leaderboard: right after the score transaction has committed
  * (never inside it: no HTTP call holds a database connection), and again from the

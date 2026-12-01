@@ -5,9 +5,10 @@ A game backend in Java 21 / Spring Boot with three endpoints (`getPlayer`, `star
 which are mocked. Focus: **reliability and performance at thousands of requests per second**.
 
 - **No lost or corrupted data:** daily limits and battle completion are enforced atomically in
-  Postgres; every score reaches the Leaderboard eventually, exactly once in effect.
-- **Keeps working when dependencies fail:** timeouts, bulkheads and circuit breakers on every
-  external call; `getPlayer` returns partial data instead of an error; the last known values are
+  Postgres; every score reaches the Leaderboard eventually, exactly once in effect (or, if the
+  Leaderboard rejects it for 2 days, is given up on with an error log and a metric).
+- **Keeps working when dependencies fail:** timeouts, bulkheads and circuit breakers on every call
+  to the four services; `getPlayer` returns partial data instead of an error; the last known values are
   served during outages.
 - **Fast and horizontally scalable:** stateless instances, short transactions, parallel calls on
   virtual threads, small in-memory caches for global data.
@@ -76,8 +77,19 @@ the URL (see Security).
 }
 ```
 
-`degraded` lists the parts that couldn't be loaded within the 500 ms budget (e.g. `["news"]`);
-those parts are `null`, everything else is returned normally.
+`degraded` lists the parts that failed or weren't loaded within the 500 ms budget; everything
+else is returned normally:
+
+| Key | Effect on the response |
+|---|---|
+| `config` | `levels` lists only levels started today, with `name` and `maxAttemptsPerDay` `null` |
+| `news` | `news` is `null` |
+| `leaderboard.top` | `leaderboard.top` is `null` |
+| `leaderboard.player` | `leaderboard.player` and `leaderboard.around` are `null` |
+| `names` | some `name` / `displayName` values are `null` |
+
+`leaderboard.player` is also `null` when the player has no score today; only `degraded` tells the
+two apart.
 
 ### Errors
 
@@ -87,7 +99,7 @@ RFC 9457 problem details with a stable `code`, never stack traces:
 |---|---|---|
 | 401 | `UNAUTHENTICATED` | Missing, invalid or expired access token |
 | 403 | `PLAYER_MISMATCH` | The token belongs to another player than the `playerId` in the URL |
-| 403 | `ACCESS_DENIED` | A route that isn't part of the API |
+| 403 | `ACCESS_DENIED` | A route that isn't part of the API (with a valid token; without one it's `401`) |
 | 400 | `INVALID_PLAYER_ID`, `INVALID_IDEMPOTENCY_KEY`, `UNKNOWN_LEVEL`, `SCORE_OUT_OF_RANGE`, `INVALID_ARGUMENT` | Bad input (score must be `0..maxScore` of the level) |
 | 404 | `BATTLE_NOT_FOUND` | Unknown battle, or a battle of another player |
 | 409 | `BATTLE_ALREADY_COMPLETED` | Completed before with a different score |
@@ -95,6 +107,7 @@ RFC 9457 problem details with a stable `code`, never stack traces:
 | 410 | `BATTLE_EXPIRED` | Completed later than the maximum battle duration (default 1 h) |
 | 429 | `DAILY_LIMIT_REACHED` | The level's daily start limit is reached |
 | 503 | `CONFIG_UNAVAILABLE`, `DATABASE_UNAVAILABLE` | A required dependency is down; the request is refused rather than guessed |
+| 503 | `AUTH_UNAVAILABLE` | The identity provider's public keys could never be loaded, so no token can be checked |
 
 ---
 
@@ -121,7 +134,7 @@ controller through its service to its SQL.
 | `player` | `getPlayer`: controller, aggregation of our data and the other services, player SQL |
 | `leaderboard` | Leaderboard client; delivery of daily totals: `LeaderboardScorePublisher` (right after commit), `LeaderboardOutboxRepository` and `LeaderboardOutboxRelay` (background retries), `LeaderboardOutboxCleanup` (deletes finished rows of old days) |
 | `config` | Config client, in-memory config with its Postgres snapshot |
-| `cache` | `RefreshingCache` (freshness rules) and the caches for news, top list and names |
+| `cache` | `RefreshingCaches` (Caffeine caches with the freshness rules) and the caches for news, top list and names |
 | `external` | News and Profile clients, `ResilientCaller` (timeouts, bulkhead, circuit breaker, retry), the shared HTTP client |
 | `security` | JWT authentication: token checks, "a player can only act as themselves" |
 | `api` | Uniform error responses |
@@ -135,7 +148,7 @@ controller through its service to its SQL.
 | `daily_level_starts` | Starts per player, level and UTC day (the daily limit) |
 | `battle` | `STARTED` / `COMPLETED`, score, the day it belongs to, the level's max score, optional idempotency key |
 | `daily_score` | Total per player and day, plus a `version` that increases with every change |
-| `leaderboard_sync` | Outbox-style "still to deliver" row per player and day |
+| `leaderboard_sync` | Outbox: per player and day, the latest total and how far it has been delivered (`synced_version`) |
 | `config_snapshot` | Last good config, used if the Config service is down after a restart |
 
 ---
@@ -159,7 +172,8 @@ RETURNING count;
 -- completion: of many parallel completions exactly one gets a row back
 UPDATE battle SET status = 'COMPLETED', score = :score, completed_at = :now
 WHERE id = :id AND player_id = :p AND status = 'STARTED' AND started_at > :startedAfter
-RETURNING day, level_id;
+  AND :score <= max_score
+RETURNING day;
 ```
 
 **Data access is plain SQL through Spring's `JdbcClient`, without an ORM.** Almost every write
@@ -184,8 +198,8 @@ transaction**, then calls the Leaderboard, which answers with the player's new p
 so the position always includes the score just sent). If that call fails, the response says
 `"leaderboardUpdate": "PENDING"` and a relay (every second, on every instance,
 `FOR UPDATE SKIP LOCKED`) retries with exponential backoff until it succeeds. A score can't be
-lost between our database and the Leaderboard. Updates for days older than 2 days are abandoned
-with an error log and a metric.
+lost between our database and the Leaderboard. Updates still undelivered 2 days after their day
+ended are abandoned with an error log and a metric.
 
 A delivered row is marked (`synced_version`), not deleted: "pending" simply means
 `synced_version < version`, so a newer total written while an older one is being delivered can
@@ -217,13 +231,16 @@ changes is copied in memory per instance (Caffeine):
 | Display names | 60 s | Rarely change |
 | The player's own position | **never cached** | Must be fresh right after a battle |
 
-Rules (`RefreshingCache`): a value older than its TTL is refreshed and the caller waits up to
-150 ms for the new one, so data is never older than the TTL while the service is healthy. If the
-refresh fails or is slow, the **last known value** is served (for up to 10 minutes), so an outage
-degrades freshness, not availability. Concurrent misses share one load (no stampede). Every TTL
-is configurable; `0` means "always call the service".
+Rules (`RefreshingCaches`, plain Caffeine): a value older than its TTL is still served at once
+and reloaded in the background, so the next request gets the new one. Under steady traffic the
+reload starts within milliseconds of the TTL; after a quiet period one request can see an older
+value. If the reload fails, the **last known value** stays in use (for up to 10 minutes; display
+names for 24 hours, since an old name is better than none), so an outage degrades freshness, not
+availability. A failed load is logged once a minute per cache. Concurrent misses share one load
+(no stampede). Every TTL is configurable; `0` means "always call the service".
 
-Instances can disagree for at most one TTL. With change events from the services, caches could
+While the services are healthy, instances can disagree for about one TTL. With change events from
+the services, caches could
 be invalidated immediately instead (see next steps).
 
 ### 5. Resilience on every external call
@@ -233,8 +250,8 @@ be invalidated immediately instead (see next steps).
   would otherwise pile unlimited calls onto a slow service.
 - **Circuit breaker:** after repeated failures, stop calling the service for 5 s and fail fast.
 - **Retry:** one quick retry, only for safe calls (reads and versioned updates).
-- **Partial responses:** `getPlayer` waits at most 500 ms in total; each part that misses the
-  deadline is listed in `degraded`. Display names are looked up as soon as their list arrives,
+- **Partial responses:** after its database step, `getPlayer` waits at most 500 ms for the
+  external parts; each part that fails or misses the deadline is listed in `degraded`. Display names are looked up as soon as their list arrives,
   so one slow service only degrades its own part.
 - **Virtual threads:** requests and the parallel external calls run on virtual threads
   (`spring.threads.virtual.enabled: true`), using Spring Boot's shared executor. The design relies
@@ -245,8 +262,9 @@ be invalidated immediately instead (see next steps).
 - `startBattle` accepts an optional `Idempotency-Key`: the same key returns the same battle (its
   stored level and day) and counts once, even if the retries arrive in parallel. Reusing a key for
   another level is refused (`409`).
-- Completing a battle again **with the same score** returns the original result (the first
-  response may have been lost); a different score is a `409`.
+- Completing a battle again **with the same score** doesn't count it twice (the first response
+  may have been lost). It returns the player's *current* total for that day, so it includes any
+  battles completed since; a different score is a `409`.
 
 ### 7. Stateless instances
 
@@ -329,7 +347,7 @@ steps.
 
 ## Testing
 
-`./mvnw verify` runs 44 tests:
+`./mvnw verify` runs the unit and integration tests:
 
 - **Concurrency:** 20 parallel `startBattle` with a limit of 3 → exactly 3 succeed; 10 parallel
   completions of one battle → the score is counted once; 8 parallel starts with one
@@ -341,8 +359,8 @@ steps.
   used; the outbox cleanup deletes only finished rows of old days, never pending ones.
 - **Security:** no token, or one that is expired, badly signed, from another issuer, for another
   API, without a subject or without an expiry → `401`; another player's token → `403` on every
-  endpoint, and nothing is written; an unknown route → `403`; a hanging key endpoint fails the
-  request within the timeout; the switch turns it off.
+  endpoint, and nothing is written; an unknown route with a valid token → `403`; a hanging key
+  endpoint fails the request within the timeout with `503`; the switch turns it off.
 - **Units:** cache freshness rules, leaderboard slicing, versioned updates in the mock.
 
 Integration tests run against a real Postgres (Testcontainers), not H2: correctness depends on
@@ -355,7 +373,8 @@ docker run --rm -i --network snowprint_default -e BASE_URL=http://nginx:8080 \
   -e AUTH_URL=http://mock-services:8081 -e RATE=1000 -e DURATION=60s grafana/k6 run - < load-test/k6.js
 ```
 
-Mix: 70% `getPlayer`, 30% a full battle (`startBattle` + `completeBattle`); every request carries
+Mix: 70% of iterations call `getPlayer`, 30% play a full battle (`startBattle` +
+`completeBattle`), so about 54% of requests are `getPlayer`; every request carries
 a JWT. Each virtual user plays 10 players of its own and fetches each player's token once from the
 mock token issuer. Measured with authentication on, on one laptop (MacBook M1 Pro; nginx, 2
 backends, Postgres, the mocks and k6 all in Docker Desktop with 10 CPUs), right after a fresh
@@ -412,12 +431,12 @@ Metrics (incl. circuit-breaker states and relay counters): `GET /actuator/metric
 - **Allowlist:** only the three game routes and the health/metrics endpoints are reachable; any
   other route is refused even with a valid token (`403 ACCESS_DENIED`), so a new endpoint stays
   closed until it gets its own rule.
-- **No call to the identity provider per request:** the public keys are cached (5 minutes, and
-  fetched again when a token names an unknown key, e.g. after key rotation) and fetched with the
-  same connect/read timeouts as every other external call, so a slow provider can't hold
-  requests. Verifying a signature takes about 0.04 ms. If the provider is unreachable when the
-  keys must be refreshed, requests fail until it is back (keeping the last keys and answering
-  `503` is a next step).
+- **No call to the identity provider per request:** the public keys are cached (5 minutes,
+  refreshed in the background shortly before they expire, and fetched again when a token names an
+  unknown key, e.g. after key rotation) and fetched with the same connect/read timeouts as every
+  other external call, so a slow provider can't hold requests. Verifying a signature takes about
+  0.04 ms. If the provider is unreachable, the last fetched keys stay in use for up to 24 hours;
+  only if no keys could ever be loaded are requests refused with `503 AUTH_UNAVAILABLE`.
 - Stateless: no sessions or cookies, so no CSRF protection is needed. Health and metrics stay open;
   in production they belong on a separate, internal management port.
 - `game.security.enabled=false` (env `SECURITY_ENABLED=false`) switches authentication off, e.g.
@@ -434,8 +453,6 @@ Metrics (incl. circuit-breaker states and relay counters): `GET /actuator/metric
 
 ## Next steps for production
 
-- Keep using the last known public keys when the identity provider is unreachable, and answer
-  `503` instead of `500` when no keys could be loaded at all.
 - A real identity provider instead of the mock token issuer, and per-client rate limiting at the
   gateway.
 - Postgres with a replica and automatic failover; partition `battle` and the daily tables by day,

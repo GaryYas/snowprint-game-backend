@@ -31,7 +31,7 @@ import com.snowprint.game.player.PlayerRepository;
 @Service
 class BattleTransactions {
 
-    /** The day's total after a completion (also for a repeated completion of the same battle). */
+    /** The player's total for the battle's day: after this completion, or the current one for a repeat. */
     record CompletionOutcome(LocalDate day, long total, long version) {
     }
 
@@ -97,12 +97,13 @@ class BattleTransactions {
      * <p>
      * In the same transaction the new total is recorded for delivery to the Leaderboard. The score
      * limit was stored with the battle, so no config is needed here. A repeated completion with
-     * the same score returns the stored result instead of adding the score again.
+     * the same score doesn't add it again; it returns the player's current total for that day,
+     * which includes any battles completed since.
      *
      * @param playerId the validated player id; must own the battle
      * @param battleId the battle to complete
      * @param score    the battle's score, not negative
-     * @return the battle's day with the player's daily total and its version after this battle
+     * @return the battle's day with the player's daily total and its version (current, for a repeat)
      * @throws com.snowprint.game.common.ApiException 404 {@code BATTLE_NOT_FOUND}, 409
      *         {@code BATTLE_ALREADY_COMPLETED}, 400 {@code SCORE_OUT_OF_RANGE} or 410
      *         {@code BATTLE_EXPIRED}
@@ -121,7 +122,7 @@ class BattleTransactions {
         return new CompletionOutcome(day.get(), total.total(), total.version());
     }
 
-    /** A retry of a completion that already succeeded gets the same answer; anything else is refused. */
+    /** A retry of a completion that already succeeded gets the current daily total; anything else is refused. */
     private CompletionOutcome replayCompletionOrRefuse(String playerId, UUID battleId, int score) {
         BattleRow battle = battles.findBattle(battleId, playerId)
                 .orElseThrow(() -> ApiException.notFound("BATTLE_NOT_FOUND", "battle not found"));

@@ -19,12 +19,12 @@ spring:
       connection-timeout: 1000                       # fail fast instead of queueing 30 s for a connection
       connection-init-sql: SET statement_timeout = 2000  # no query (or lock wait) holds a connection longer
   flyway:
-    enabled: true
+    enabled: true      # on a connection of its own, without the pool's statement timeout (MigrationConfig)
 
 logging:
   level:
     # Caffeine logs every failed background refresh with a stack trace; during an outage that
-    # floods the log. Failures are visible in our own warnings and the circuit-breaker metrics.
+    # floods the log. RefreshingCaches logs one line per cache per minute instead.
     com.github.benmanes.caffeine: error
 
 management:
@@ -56,14 +56,13 @@ game:
     call-deadline: 400ms
     bulkhead-max-concurrent: 200
   caches:
-    # Maximum age of other services' data served from memory while the service is healthy.
-    # 0 disables a cache (always call the service). Assumptions are documented in the README.
+    # Age after which other services' data is reloaded in the background (the old value is served
+    # meanwhile). 0 disables a cache (always call the service). Assumptions are documented in the README.
     config: 10s
     news: 2s
     top: 1s
     names: 60s
-    refresh-wait: 150ms   # wait this long for a refresh, then serve the last known value
-    max-stale: 10m        # keep the last known value this long while a service is down
+    max-stale: 10m       # keep the last known value this long while a service is down (names: 24 h)
     names-max-size: 100000
   sync:
     relay-enabled: true

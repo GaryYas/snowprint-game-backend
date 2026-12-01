@@ -11,9 +11,10 @@ import org.springframework.stereotype.Repository;
 import com.snowprint.game.common.GameDay;
 
 /**
- * Outbox-style "to do" rows: per player and day, the latest total that the Leaderboard still has
- * to receive. Written in the same transaction as the score, so a completed battle can never be
- * lost on its way to the Leaderboard.
+ * The outbox: per player and day, the latest total and how far it has been delivered
+ * ({@code synced_version}); a row is pending while {@code synced_version < version}. Written in
+ * the same transaction as the score, so a completed battle can never be lost on its way to the
+ * Leaderboard.
  */
 @Repository
 public class LeaderboardOutboxRepository {

@@ -27,7 +27,8 @@ public record GameProperties(Battle battle, Player player, External external, Ca
      * Base URLs and protection settings for the four external services.
      *
      * @param readTimeout           per-call response timeout
-     * @param callDeadline          how long a caller waits for a cached value that is still loading
+     * @param callDeadline          how long a request waits for the game config before using the
+     *                              last known config
      * @param bulkheadMaxConcurrent maximum concurrent calls per service; more fail fast
      */
     public record External(String leaderboardUrl, String profileUrl, String newsUrl, String configUrl,
@@ -37,11 +38,11 @@ public record GameProperties(Battle battle, Player player, External external, Ca
 
     /**
      * Freshness of in-memory copies of other services' data: a value older than its TTL is
-     * refreshed (waiting up to {@code refreshWait}); {@code 0} disables a cache. If refreshing
-     * fails, the last known value is served for up to {@code maxStale}.
+     * reloaded in the background; {@code 0} disables a cache. If reloading fails, the last known
+     * value stays in use for up to {@code maxStale} (display names: 24 h).
      */
-    public record Caches(Duration config, Duration news, Duration top, Duration names, Duration refreshWait,
-                         Duration maxStale, long namesMaxSize) {
+    public record Caches(Duration config, Duration news, Duration top, Duration names, Duration maxStale,
+                         long namesMaxSize) {
     }
 
     /**
@@ -65,7 +66,7 @@ public record GameProperties(Battle battle, Player player, External external, Ca
      * @param enabled   require a valid token whose subject is the {@code playerId} in the URL
      * @param issuer    the expected {@code iss} claim
      * @param audience  the {@code aud} value that marks a token as meant for this API
-     * @param jwkSetUri where the provider publishes its public keys (fetched once, then cached)
+     * @param jwkSetUri where the provider publishes its public keys (cached; see {@code SecurityConfig})
      */
     public record Security(boolean enabled, String issuer, String audience, String jwkSetUri) {
     }

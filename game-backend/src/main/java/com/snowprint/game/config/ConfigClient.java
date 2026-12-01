@@ -6,7 +6,6 @@ import org.springframework.web.client.RestClient;
 
 import com.snowprint.game.common.GameProperties;
 import com.snowprint.game.external.ResilientCaller;
-import com.snowprint.game.config.GameConfig;
 
 /** Config Service, used as given. */
 @Component

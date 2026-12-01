@@ -6,8 +6,19 @@ import java.util.Optional;
 /** The game config from the Config service: the levels with their limits. */
 public record GameConfig(List<LevelConfig> levels) {
 
+    /**
+     * Refuses a config with no levels or a duplicate level id: keeping the last good config is
+     * better than serving this one. A malformed response from the Config service then fails to
+     * parse, so it never replaces the cached config or the snapshot.
+     */
     public GameConfig {
-        levels = levels == null ? List.of() : List.copyOf(levels);
+        if (levels == null || levels.isEmpty()) {
+            throw new IllegalArgumentException("config has no levels");
+        }
+        levels = List.copyOf(levels);   // also refuses null entries
+        if (levels.stream().mapToInt(LevelConfig::id).distinct().count() != levels.size()) {
+            throw new IllegalArgumentException("config has duplicate level ids");
+        }
     }
 
     /**

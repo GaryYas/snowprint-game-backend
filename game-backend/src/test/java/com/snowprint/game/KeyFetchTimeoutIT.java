@@ -14,8 +14,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 
 /**
  * Fetching the identity provider's public keys uses our external timeouts: a hanging key endpoint
- * fails the request quickly instead of holding it. A fresh application context, so no keys are
- * cached yet when the test starts.
+ * fails the request quickly with 503 instead of holding it. A fresh application context, so no
+ * keys are cached yet when the test starts.
  */
 @DirtiesContext(classMode = DirtiesContext.ClassMode.BEFORE_CLASS)
 class KeyFetchTimeoutIT extends IntegrationTest {
@@ -29,7 +29,8 @@ class KeyFetchTimeoutIT extends IntegrationTest {
         ResponseEntity<JsonNode> slow = getPlayer("p1");
         long tookMillis = (System.nanoTime() - startedAt) / 1_000_000;
 
-        assertThat(slow.getStatusCode().is2xxSuccessful()).isFalse();
+        assertThat(slow.getStatusCode()).isEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
+        assertThat(slow.getBody().get("code").asText()).isEqualTo("AUTH_UNAVAILABLE");
         assertThat(tookMillis).isLessThan(1_500);   // the 300 ms read timeout, not the 3 s delay
 
         SERVICES.stubFor(get(urlPathEqualTo("/.well-known/jwks.json")).willReturn(okJson(TestTokens.publicKeys())));

@@ -133,7 +133,11 @@ public class PlayerService {
                 List.copyOf(degraded));
     }
 
-    /** The player's own entry and up to {@code radius} neighbours (two Leaderboard calls). */
+    /**
+     * The player's own entry and up to {@code radius} neighbours: normally two Leaderboard calls
+     * (position, then range), up to five if ranks shift in between. The range is one wider on each
+     * side, so a rank that moves by one between the two calls is still found.
+     */
     private LeaderboardWindow loadPlayerWindow(String playerId, LocalDate day) {
         Optional<LeaderboardPosition> position = leaderboard.fetchPosition(playerId, day);
         for (int attempt = 0; attempt < 2 && position.isPresent(); attempt++) {
@@ -144,7 +148,7 @@ public class PlayerService {
             if (window.isPresent()) {
                 return window.get();
             }
-            // Ranks shifted between the two calls: ask again once.
+            // Ranks shifted by more than the slack between the two calls: ask again once.
             position = leaderboard.fetchPosition(playerId, day);
         }
         return position
