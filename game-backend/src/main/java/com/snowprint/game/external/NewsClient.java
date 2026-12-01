@@ -29,7 +29,14 @@ public class NewsClient {
         this.caller = caller;
     }
 
-    public List<NewsItem> latest(int count) {
+    /**
+     * Fetches the latest news from the News service.
+     *
+     * @param count how many news items to fetch
+     * @return the news items, newest first; empty if the service returned none
+     * @throws RuntimeException if the call failed, timed out or was rejected by the bulkhead or circuit breaker
+     */
+    public List<NewsItem> fetchLatest(int count) {
         List<NewsItem> news = caller.call("news", () -> rest.get()
                 .uri("/getNews/{count}", count)
                 .retrieve()

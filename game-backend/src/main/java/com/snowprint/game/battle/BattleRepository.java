@@ -42,6 +42,10 @@ public class BattleRepository {
      * Counts one more start of the level on {@code day}, only if fewer than {@code max} so far
      * (a level with {@code max = 0} can't be started at all).
      *
+     * @param playerId the player
+     * @param levelId  the level
+     * @param day      the game day
+     * @param max      the level's daily limit
      * @return the new count, or empty if the daily limit is already reached
      */
     public OptionalInt incrementStartsIfBelow(String playerId, int levelId, LocalDate day, int max) {
@@ -64,11 +68,21 @@ public class BattleRepository {
     }
 
     /**
-     * Inserts a STARTED battle; returns false if the player already used this idempotency key.
+     * Inserts a battle with status STARTED, unless the player already used this idempotency key.
+     * <p>
      * A parallel request with the same key waits on the unique index until the first one commits
      * or rolls back, so exactly one of them inserts.
+     *
+     * @param battleId       the new battle's id
+     * @param playerId       the player
+     * @param levelId        the level
+     * @param maxScore       the level's maximum score, kept for the completion check
+     * @param day            the game day the battle belongs to
+     * @param idempotencyKey the client's Idempotency-Key, or {@code null}
+     * @param startedAt      the start time
+     * @return {@code true} if inserted; {@code false} if the key was already used
      */
-    public boolean insertStarted(UUID battleId, String playerId, int levelId, int maxScore, LocalDate day,
+    public boolean insertStartedBattle(UUID battleId, String playerId, int levelId, int maxScore, LocalDate day,
                                  String idempotencyKey, Instant startedAt) {
         return jdbc.sql("""
                 INSERT INTO battle (id, player_id, level_id, max_score, day, status, idempotency_key, started_at)
@@ -81,11 +95,19 @@ public class BattleRepository {
                 .param("maxScore", maxScore)
                 .param("d", day)
                 .param("key", idempotencyKey)
-                .param("at", GameDay.utc(startedAt))
+                .param("at", GameDay.toTimestamp(startedAt))
                 .update() == 1;
     }
 
-    public Optional<BattleRow> find(UUID battleId, String playerId) {
+    /**
+     * Finds a battle of the player.
+     *
+     * @param battleId the battle
+     * @param playerId the player who must own it
+     * @return the battle's day, status, score and maximum score, or empty if the player has no
+     *         such battle
+     */
+    public Optional<BattleRow> findBattle(UUID battleId, String playerId) {
         return jdbc.sql("SELECT day, status, score, max_score FROM battle WHERE id = :id AND player_id = :p")
                 .param("id", battleId)
                 .param("p", playerId)
@@ -93,6 +115,13 @@ public class BattleRepository {
                 .optional();
     }
 
+    /**
+     * Finds the battle the player started with an idempotency key.
+     *
+     * @param playerId       the player
+     * @param idempotencyKey the key
+     * @return the battle's id, level and day, or empty if the key wasn't used
+     */
     public Optional<KeyedBattle> findByIdempotencyKey(String playerId, String idempotencyKey) {
         return jdbc.sql("SELECT id, level_id, day FROM battle WHERE player_id = :p AND idempotency_key = :key")
                 .param("p", playerId)
@@ -102,11 +131,19 @@ public class BattleRepository {
     }
 
     /**
-     * Completes the battle only if it belongs to the player, is still STARTED, not expired and the
-     * score is within the battle's maximum. Of many parallel completions exactly one gets the day
-     * back.
+     * Completes the battle, only if it belongs to the player, is still STARTED, not expired and the
+     * score is within the battle's maximum.
+     * <p>
+     * Of many parallel completions exactly one gets the day back.
+     *
+     * @param battleId     the battle
+     * @param playerId     the player who must own it
+     * @param score        the battle's score
+     * @param now          the completion time
+     * @param startedAfter battles started at or before this time are expired
+     * @return the day the battle belongs to, or empty if it wasn't completed now
      */
-    public Optional<LocalDate> complete(UUID battleId, String playerId, int score, Instant now,
+    public Optional<LocalDate> completeIfStarted(UUID battleId, String playerId, int score, Instant now,
                                         Instant startedAfter) {
         return jdbc.sql("""
                 UPDATE battle SET status = 'COMPLETED', score = :score, completed_at = :now
@@ -115,15 +152,22 @@ public class BattleRepository {
                 RETURNING day
                 """)
                 .param("score", score)
-                .param("now", GameDay.utc(now))
+                .param("now", GameDay.toTimestamp(now))
                 .param("id", battleId)
                 .param("p", playerId)
-                .param("startedAfter", GameDay.utc(startedAfter))
+                .param("startedAfter", GameDay.toTimestamp(startedAfter))
                 .query(LocalDate.class)
                 .optional();
     }
 
-    /** Adds the score to the player's total for that day and bumps its version. */
+    /**
+     * Adds the score to the player's total for that day and increases the total's version.
+     *
+     * @param playerId the player
+     * @param day      the game day
+     * @param score    the score to add
+     * @return the new total and its version
+     */
     public DailyTotal addToDailyTotal(String playerId, LocalDate day, int score) {
         return jdbc.sql("""
                 INSERT INTO daily_score (player_id, day, total, version) VALUES (:p, :d, :score, 1)
@@ -138,7 +182,14 @@ public class BattleRepository {
                 .single();
     }
 
-    public Optional<DailyTotal> dailyTotal(String playerId, LocalDate day) {
+    /**
+     * Finds the player's total for a day.
+     *
+     * @param playerId the player
+     * @param day      the game day
+     * @return the total and its version, or empty if the player has no score that day
+     */
+    public Optional<DailyTotal> findDailyTotal(String playerId, LocalDate day) {
         return jdbc.sql("SELECT total, version FROM daily_score WHERE player_id = :p AND day = :d")
                 .param("p", playerId)
                 .param("d", day)

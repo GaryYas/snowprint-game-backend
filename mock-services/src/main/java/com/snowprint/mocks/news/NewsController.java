@@ -37,7 +37,7 @@ class NewsController {
 
     @GetMapping("/getNews/{count}")
     List<NewsItem> latest(@PathVariable int count) {
-        faults.apply("news");
+        faults.applyFault("news");
         if (count < 1 || count > AVAILABLE) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "count must be between 1 and " + AVAILABLE);
         }

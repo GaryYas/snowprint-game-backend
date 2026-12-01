@@ -28,7 +28,7 @@ class ProfileController {
 
     @GetMapping("/getPlayerDisplayName/{playerId}")
     DisplayName displayName(@PathVariable String playerId) {
-        faults.apply("profile");
+        faults.applyFault("profile");
         int hash = Math.abs(playerId.hashCode());
         String name = ADJECTIVES.get(hash % ADJECTIVES.size()) + " "
                 + ANIMALS.get((hash / ADJECTIVES.size()) % ANIMALS.size()) + " " + (hash % 100);

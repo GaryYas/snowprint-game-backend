@@ -26,7 +26,7 @@ class ConfigController {
 
     @GetMapping("/getConfig")
     GameConfig config() {
-        faults.apply("config");
+        faults.applyFault("config");
         return config;
     }
 }

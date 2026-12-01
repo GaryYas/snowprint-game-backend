@@ -6,7 +6,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 
 /** All tunables of the service, bound from {@code game.*} in application.yml. */
 @ConfigurationProperties(prefix = "game")
-public record GameProperties(Battle battle, Player player, External external, Caches caches, Sync sync) {
+public record GameProperties(Battle battle, Player player, External external, Caches caches, Sync sync,
+                             Security security) {
 
     /** @param maxDuration a battle must be completed within this time after it started */
     public record Battle(Duration maxDuration) {
@@ -46,11 +47,26 @@ public record GameProperties(Battle battle, Player player, External external, Ca
     /**
      * Delivery of daily totals to the Leaderboard.
      *
-     * @param relayEnabled  the background relay (disabled in tests, which trigger it explicitly)
-     * @param claimTimeout  a claimed row is retried by another instance if not finished by then
-     * @param giveUpAfter   updates for a day older than this are abandoned (logged and counted)
+     * @param relayEnabled      the background relay (disabled in tests, which trigger it explicitly)
+     * @param claimTimeout      a claimed row is retried by another instance if not finished by then
+     * @param giveUpAfter       updates for a day older than this are abandoned (logged and counted);
+     *                          the cleanup deletes finished rows of such days
+     * @param cleanupInterval   how often finished rows of old days are deleted
+     * @param cleanupBatchSize  rows deleted per statement, so one cleanup never holds many locks
      */
     public record Sync(boolean relayEnabled, Duration relayInterval, int batchSize, Duration claimTimeout,
-                       Duration maxBackoff, Duration giveUpAfter) {
+                       Duration maxBackoff, Duration giveUpAfter, Duration cleanupInterval,
+                       int cleanupBatchSize) {
+    }
+
+    /**
+     * Authentication of players with JWTs from an identity provider.
+     *
+     * @param enabled   require a valid token whose subject is the {@code playerId} in the URL
+     * @param issuer    the expected {@code iss} claim
+     * @param audience  the {@code aud} value that marks a token as meant for this API
+     * @param jwkSetUri where the provider publishes its public keys (fetched once, then cached)
+     */
+    public record Security(boolean enabled, String issuer, String audience, String jwkSetUri) {
     }
 }

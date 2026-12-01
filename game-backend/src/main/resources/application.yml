@@ -72,3 +72,10 @@ game:
     claim-timeout: 30s
     max-backoff: 5m
     give-up-after: 2d
+    cleanup-interval: 1h
+    cleanup-batch-size: 10000
+  security:
+    enabled: ${SECURITY_ENABLED:true}
+    issuer: snowprint-mock-auth
+    audience: snowprint-game-api
+    jwk-set-uri: ${AUTH_URL:${MOCKS_URL:http://localhost:8081}}/.well-known/jwks.json

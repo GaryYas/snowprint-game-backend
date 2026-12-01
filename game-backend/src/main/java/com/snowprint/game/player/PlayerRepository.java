@@ -26,31 +26,47 @@ public class PlayerRepository {
     }
 
     /**
-     * Creates the player on first contact, otherwise moves lastActive forward, but only if the
-     * stored value is older than the throttle: most requests then write nothing. One statement,
-     * so two first requests in parallel can't both create the player.
+     * Creates the player on first contact; otherwise moves lastActive forward.
+     * <p>
+     * lastActive is only written if the stored value is older than the throttle, so most requests
+     * write nothing. One statement, so two first requests in parallel can't both create the player.
+     *
+     * @param playerId the player
+     * @param now      the current time
      */
-    public void touch(String playerId, Instant now) {
+    public void createOrTouch(String playerId, Instant now) {
         jdbc.sql("""
                 INSERT INTO player (id, created_at, last_active) VALUES (:id, :now, :now)
                 ON CONFLICT (id) DO UPDATE SET last_active = EXCLUDED.last_active
                 WHERE player.last_active < :threshold
                 """)
                 .param("id", playerId)
-                .param("now", GameDay.utc(now))
-                .param("threshold", GameDay.utc(now.minus(lastActiveThrottle)))
+                .param("now", GameDay.toTimestamp(now))
+                .param("threshold", GameDay.toTimestamp(now.minus(lastActiveThrottle)))
                 .update();
     }
 
-    public Instant lastActive(String playerId) {
+    /**
+     * Returns when the player was last active.
+     *
+     * @param playerId an existing player
+     * @return the stored lastActive (at most the throttle behind the latest request)
+     */
+    public Instant findLastActive(String playerId) {
         return jdbc.sql("SELECT last_active FROM player WHERE id = :id")
                 .param("id", playerId)
                 .query((rs, n) -> rs.getObject("last_active", OffsetDateTime.class).toInstant())
                 .single();
     }
 
-    /** levelId → number of battles started on {@code day}; levels without starts are absent. */
-    public Map<Integer, Integer> startsOn(String playerId, LocalDate day) {
+    /**
+     * Returns how many battles the player started per level on a day.
+     *
+     * @param playerId the player
+     * @param day      the game day
+     * @return levelId → number of starts; levels without starts are absent
+     */
+    public Map<Integer, Integer> findStartCounts(String playerId, LocalDate day) {
         Map<Integer, Integer> counts = new HashMap<>();
         jdbc.sql("SELECT level_id, count FROM daily_level_starts WHERE player_id = :id AND day = :day")
                 .param("id", playerId)

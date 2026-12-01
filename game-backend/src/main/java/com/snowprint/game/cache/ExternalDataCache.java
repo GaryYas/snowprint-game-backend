@@ -36,26 +36,44 @@ public class ExternalDataCache {
         GameProperties.Caches caches = properties.caches();
         int topSize = properties.player().topSize();
         this.news = new RefreshingCache<>(caches.news(), caches.refreshWait(), caches.maxStale(), 10, executor,
-                newsClient::latest);
+                newsClient::fetchLatest);
         this.top = new RefreshingCache<>(caches.top(), caches.refreshWait(), caches.maxStale(), 10, executor,
-                day -> leaderboardClient.range(1, topSize, day));
+                day -> leaderboardClient.fetchRange(1, topSize, day));
         this.names = new RefreshingCache<>(caches.names(), caches.refreshWait(), KEEP_NAMES, caches.namesMaxSize(), executor,
-                profileClient::displayName);
+                profileClient::fetchDisplayName);
     }
 
-    public CompletableFuture<List<NewsItem>> news(int count) {
+    /**
+     * Returns the latest news, cached.
+     *
+     * @param count how many news items
+     * @return a future with the news items, newest first
+     */
+    public CompletableFuture<List<NewsItem>> latestNews(int count) {
         return news.get(count);
     }
 
-    public CompletableFuture<List<LeaderboardEntry>> top(LocalDate day) {
+    /**
+     * Returns the top of that day's leaderboard, cached.
+     *
+     * @param day the game day
+     * @return a future with the top entries in rank order
+     */
+    public CompletableFuture<List<LeaderboardEntry>> topEntries(LocalDate day) {
         return top.get(day);
     }
 
+    /**
+     * Returns a player's display name, cached.
+     *
+     * @param playerId the player
+     * @return a future with the display name ({@code null} if the service has none)
+     */
     public CompletableFuture<String> displayName(String playerId) {
         return names.get(playerId);
     }
 
-    /** For tests. */
+    /** Forgets all cached news, top lists and names. For tests. */
     public void invalidateAll() {
         news.invalidateAll();
         top.invalidateAll();

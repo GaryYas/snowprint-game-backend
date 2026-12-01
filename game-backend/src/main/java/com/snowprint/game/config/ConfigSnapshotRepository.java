@@ -25,7 +25,12 @@ public class ConfigSnapshotRepository {
         this.clock = clock;
     }
 
-    /** Upserts the snapshot; an unchanged config writes nothing (checked by the database itself). */
+    /**
+     * Saves the config as the snapshot; an unchanged config writes nothing (checked by the database
+     * itself).
+     *
+     * @param config the config just loaded from the Config service
+     */
     public void save(GameConfig config) {
         jdbc.sql("""
                 INSERT INTO config_snapshot (id, payload, fetched_at) VALUES (1, :payload, :now)
@@ -33,10 +38,15 @@ public class ConfigSnapshotRepository {
                 WHERE config_snapshot.payload IS DISTINCT FROM EXCLUDED.payload
                 """)
                 .param("payload", write(config))
-                .param("now", GameDay.utc(clock.instant()))
+                .param("now", GameDay.toTimestamp(clock.instant()))
                 .update();
     }
 
+    /**
+     * Loads the snapshot.
+     *
+     * @return the last config saved, or empty if none was ever saved
+     */
     public Optional<GameConfig> load() {
         return jdbc.sql("SELECT payload FROM config_snapshot WHERE id = 1")
                 .query(String.class)

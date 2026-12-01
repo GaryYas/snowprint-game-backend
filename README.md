@@ -22,14 +22,19 @@ Requirements: Docker (and Java 21 only to run the tests outside Docker).
 docker compose up --build            # postgres, mock-services, 2× game-backend, nginx on :8080
 ```
 
+Every call needs an access token for its player. The mock token issuer hands one out:
+
 ```bash
-curl -s -X POST localhost:8080/startBattle/alice/levelId/3
+TOKEN=$(curl -s -X POST localhost:8081/auth/token/alice | sed -E 's/.*"accessToken":"([^"]+)".*/\1/')
+AUTH="Authorization: Bearer $TOKEN"
+
+curl -s -X POST -H "$AUTH" localhost:8080/startBattle/alice/levelId/3
 # {"battleId":"2260c1a5-…","levelId":3,"day":"2026-11-30","startedToday":1,"maxAttemptsPerDay":3}
 
-curl -s -X POST localhost:8080/completeBattle/alice/battleId/<battleId>/score/1800
+curl -s -X POST -H "$AUTH" localhost:8080/completeBattle/alice/battleId/<battleId>/score/1800
 # {"battleId":"2260c1a5-…","day":"2026-11-30","dailyScore":1800,"position":1,"leaderboardUpdate":"DONE"}
 
-curl -s localhost:8080/getPlayer/alice
+curl -s -H "$AUTH" localhost:8080/getPlayer/alice
 ```
 
 Tests (unit tests, plus integration tests against a real Postgres via Testcontainers and WireMock
@@ -48,6 +53,9 @@ for the external services; Docker must be running):
 | `GET /getPlayer/{playerId}` | Returns (or creates) the aggregated player state |
 | `POST /startBattle/{playerId}/levelId/{levelId}` | Starts a battle, enforces the daily limit, returns `battleId`. Optional header `Idempotency-Key` |
 | `POST /completeBattle/{playerId}/battleId/{battleId}/score/{score}` | Completes a battle, adds the score to the day's total, returns the new position |
+
+All three need `Authorization: Bearer <token>`, and the token's subject must be the `playerId` in
+the URL (see Security).
 
 ### `getPlayer` response
 
@@ -77,6 +85,9 @@ RFC 9457 problem details with a stable `code`, never stack traces:
 
 | Status | `code` | When |
 |---|---|---|
+| 401 | `UNAUTHENTICATED` | Missing, invalid or expired access token |
+| 403 | `PLAYER_MISMATCH` | The token belongs to another player than the `playerId` in the URL |
+| 403 | `ACCESS_DENIED` | A route that isn't part of the API |
 | 400 | `INVALID_PLAYER_ID`, `INVALID_IDEMPOTENCY_KEY`, `UNKNOWN_LEVEL`, `SCORE_OUT_OF_RANGE`, `INVALID_ARGUMENT` | Bad input (score must be `0..maxScore` of the level) |
 | 404 | `BATTLE_NOT_FOUND` | Unknown battle, or a battle of another player |
 | 409 | `BATTLE_ALREADY_COMPLETED` | Completed before with a different score |
@@ -90,13 +101,15 @@ RFC 9457 problem details with a stable `code`, never stack traces:
 ## Architecture
 
 ```text
-client ──► nginx :8080 ──┬──► game-backend-1 ─┐        (stateless; any request, any instance)
+client ──► nginx :8080 ──┬──► game-backend-1 ─┐        (stateless; any request, any instance;
+                         │                    │         JWT checked locally on every request)
                          └──► game-backend-2 ─┤
                                               ├──► Postgres            our data: source of truth
                                               │
                                               └──► mock-services :8081  Leaderboard, Profile,
-                                                   (called with timeouts, bulkheads,   News, Config
-                                                    circuit breakers; global data cached in memory)
+                                                   (called with timeouts, bulkheads,   News, Config,
+                                                    circuit breakers; global data      token issuer
+                                                    cached in memory)                  (JWKS)
 ```
 
 Packages are organised by feature: open one package and the whole endpoint is there, from its
@@ -106,10 +119,11 @@ controller through its service to its SQL.
 |---|---|
 | `battle` | `startBattle`, `completeBattle`: controller, service, transactions (`BattleTransactions`), atomic SQL |
 | `player` | `getPlayer`: controller, aggregation of our data and the other services, player SQL |
-| `leaderboard` | Leaderboard client; delivery of daily totals: `LeaderboardScorePublisher` (right after commit), `LeaderboardOutboxRepository` and `LeaderboardOutboxRelay` (background retries) |
+| `leaderboard` | Leaderboard client; delivery of daily totals: `LeaderboardScorePublisher` (right after commit), `LeaderboardOutboxRepository` and `LeaderboardOutboxRelay` (background retries), `LeaderboardOutboxCleanup` (deletes finished rows of old days) |
 | `config` | Config client, in-memory config with its Postgres snapshot |
 | `cache` | `RefreshingCache` (freshness rules) and the caches for news, top list and names |
 | `external` | News and Profile clients, `ResilientCaller` (timeouts, bulkhead, circuit breaker, retry), the shared HTTP client |
+| `security` | JWT authentication: token checks, "a player can only act as themselves" |
 | `api` | Uniform error responses |
 | `common` | Settings, game day, ids, `ApiException` |
 
@@ -172,6 +186,13 @@ so the position always includes the score just sent). If that call fails, the re
 `FOR UPDATE SKIP LOCKED`) retries with exponential backoff until it succeeds. A score can't be
 lost between our database and the Leaderboard. Updates for days older than 2 days are abandoned
 with an error log and a metric.
+
+A delivered row is marked (`synced_version`), not deleted: "pending" simply means
+`synced_version < version`, so a newer total written while an older one is being delivered can
+never be lost. An hourly cleanup (`game.sync.cleanup-interval`) deletes the delivered and abandoned
+rows of days whose relay window is over (`give-up-after` after the day ended), in batches of
+`cleanup-batch-size` rows, so the table holds only the last few days. Rows still waiting for
+delivery are never deleted.
 
 ### 3. A battle belongs to the day it started
 
@@ -259,6 +280,34 @@ Returning the new position from the update saves a second call, and that second 
 answered from a ranking that doesn't yet include the score just sent (rankings are often computed
 asynchronously).
 
+**Contract of the extended Leaderboard API** (implemented by the mock in `mock-services`):
+
+```
+POST /updateLeaderboardScore/{playerId}/score/{score}?day=2026-11-30&version=3
+GET  /getLeaderboardPosition/{playerId}?day=2026-11-30
+GET  /getLeaderboard/{startPosition}/{endPosition}?day=2026-11-30
+```
+
+- **`day`** (ISO date, UTC game day): selects that day's board. Optional; without it, today (UTC).
+- **`score`** is the player's total for that day (absolute, not an increment).
+- **`version`** is per player and per day: it starts at 1 for each new day and increases by one
+  with every change of that day's total.
+- **Rule:** an update is applied only if its `version` is greater than the stored one. An equal
+  version is a duplicate and an older one is a late arrival; both are ignored.
+- **An ignored update is not an error:** it still answers `200` with the stored state and the
+  current position, so senders can retry freely.
+- **Without `version`** the update is always applied, as in the original API, so existing callers
+  keep working.
+
+Response of the update:
+
+```json
+{ "applied": true, "score": 450, "version": 3, "position": 7 }
+```
+
+`applied` says whether this update changed the board; `score` and `version` are what the board
+now stores; `position` is the player's rank including that score.
+
 **Battle endpoints use `POST`**, because they change state.
 
 All other APIs are used unchanged. Improvements that would help further are listed under next
@@ -273,14 +322,14 @@ steps.
 | The game day is the UTC calendar day | Daily limits, daily totals, daily leaderboard |
 | A few seconds of staleness is acceptable for config, top 10, news and names (exact values in the table above) | Caches; set a TTL to `0` to disable |
 | `maxScore` per level comes from the config | Score validation |
-| Authentication happens elsewhere for now (see Security) | `playerId` is taken from the URL |
+| Players log in with an identity provider that issues JWTs (RS256, `sub` = playerId, `aud` = `snowprint-game-api`) and publishes its public keys as a JWK set; the mock issues tokens to anyone | Security; the token's `sub` must match the URL's `playerId` |
 | Ties on the leaderboard are ordered by player id (mock) | Ranking |
 
 ---
 
 ## Testing
 
-`./mvnw verify` runs 32 tests:
+`./mvnw verify` runs 44 tests:
 
 - **Concurrency:** 20 parallel `startBattle` with a limit of 3 → exactly 3 succeed; 10 parallel
   completions of one battle → the score is counted once; 8 parallel starts with one
@@ -289,7 +338,11 @@ steps.
   day; an expired battle → `410` (fixed, movable clock).
 - **Failures:** Leaderboard down → `PENDING`, then the relay delivers once it recovers; slow News →
   `getPlayer` stays fast and reports `degraded`; Config down after a restart → the snapshot is
-  used.
+  used; the outbox cleanup deletes only finished rows of old days, never pending ones.
+- **Security:** no token, or one that is expired, badly signed, from another issuer, for another
+  API, without a subject or without an expiry → `401`; another player's token → `403` on every
+  endpoint, and nothing is written; an unknown route → `403`; a hanging key endpoint fails the
+  request within the timeout; the switch turns it off.
 - **Units:** cache freshness rules, leaderboard slicing, versioned updates in the mock.
 
 Integration tests run against a real Postgres (Testcontainers), not H2: correctness depends on
@@ -299,27 +352,31 @@ Postgres's `INSERT … ON CONFLICT … RETURNING` and its row locking, which H2 
 
 ```bash
 docker run --rm -i --network snowprint_default -e BASE_URL=http://nginx:8080 \
-  -e RATE=1000 -e DURATION=60s grafana/k6 run - < load-test/k6.js
+  -e AUTH_URL=http://mock-services:8081 -e RATE=1000 -e DURATION=60s grafana/k6 run - < load-test/k6.js
 ```
 
-Mix: 70% `getPlayer`, 30% a full battle (`startBattle` + `completeBattle`), across 20,000 players.
-Result on one laptop (MacBook M1 Pro; nginx, 2 backends, Postgres, the mocks and k6 all in Docker
-Desktop with 10 CPUs):
+Mix: 70% `getPlayer`, 30% a full battle (`startBattle` + `completeBattle`); every request carries
+a JWT. Each virtual user plays 10 players of its own and fetches each player's token once from the
+mock token issuer. Measured with authentication on, on one laptop (MacBook M1 Pro; nginx, 2
+backends, Postgres, the mocks and k6 all in Docker Desktop with 10 CPUs), right after a fresh
+`docker compose up --build`, then once more on the warm stack:
 
-| | Result |
-|---|---|
-| Throughput | ~1,280 requests/s for 60 s (76,817 requests) |
-| Errors | 0% (`429` daily-limit answers are expected and excluded) |
-| Latency median / p95 | 12.7 ms / 181 ms (all endpoints) |
-| `getPlayer` p95 / p99 | 199 ms / 528 ms |
-| `startBattle` p95 | 107 ms |
-| `completeBattle` p95 | 253 ms |
-| After the run | 42,659 completed battles; 0 limit violations; 0 leaderboard updates left pending or abandoned |
+| | First run (cold JVMs) | Second run (warm) |
+|---|---|---|
+| Throughput | ~1,370 requests/s for 60 s (82,476 requests) | ~1,260 requests/s for 60 s (75,843 requests) |
+| Failed requests | 6 (0.007%), all in the first seconds | 0 |
+| Latency median / p95 (all endpoints) | 11.7 ms / 249 ms | 12.7 ms / 19 ms |
+| `getPlayer` p95 / p99 | 261 ms / 656 ms | 20 ms / 26 ms |
+| `startBattle` p95 | 159 ms | 2.5 ms |
+| `completeBattle` p95 | 168 ms | 10 ms |
 
-What happened during the run: the mock Leaderboard (on the same laptop) briefly couldn't keep up,
-the circuit breaker opened, and about 800 completions answered `PENDING` instead of waiting. The
-relay delivered all of them afterwards. This is the reliability design working under pressure:
-callers got fast answers and no score was lost.
+`429` daily-limit answers are expected and not counted as failures. After both runs: 73,833
+completed battles, 0 daily-limit violations, 0 leaderboard updates left pending or abandoned.
+
+The first run's tail comes from its first few seconds: JVMs that haven't been optimized yet by the
+JIT compiler, plus 6,450 token requests to the mock issuer at once while every virtual user fetched
+its tokens. Once warm, the same setup answers with p99 under 30 ms. Verifying the JWT on every
+request doesn't show up in these numbers: it is a local signature check with a cached key.
 
 The numbers measure one laptop running everything; the tail latency mostly comes from the shared
 CPU and the mock. Throughput scales by adding backend instances (they are stateless) and
@@ -329,7 +386,7 @@ Postgres capacity.
 
 ```bash
 # Statelessness: see which instance answered
-curl -s -D - -o /dev/null localhost:8080/getPlayer/alice | grep X-Served-By
+curl -s -D - -o /dev/null -H "$AUTH" localhost:8080/getPlayer/alice | grep X-Served-By
 
 # One instance down: the API keeps answering through the other
 docker compose stop game-backend-1
@@ -346,24 +403,44 @@ Metrics (incl. circuit-breaker states and relay counters): `GET /actuator/metric
 
 ## Security
 
-- **Not included yet: authentication.** The assignment doesn't specify it. Because `playerId` is
-  part of every URL, the intended next step is JWT: Spring Security as a resource server checks the
-  token's signature, and `@PreAuthorize("#playerId == authentication.name")` ensures a token is
-  only used for its own player. A mock token endpoint would provide test tokens.
+- **JWT authentication.** Players get an access token from an identity provider (here the mock
+  token issuer: `POST /auth/token/{playerId}`, public keys at `/.well-known/jwks.json`). The backend
+  is an OAuth2 resource server: it checks every token's signature (RS256), issuer, expiry and
+  audience (`aud` must be `snowprint-game-api`, so a token the same provider issued for another
+  service is refused), and **the token's subject must equal the `playerId` in the URL**, so a
+  player can only act as themselves (`401 UNAUTHENTICATED` / `403 PLAYER_MISMATCH`).
+- **Allowlist:** only the three game routes and the health/metrics endpoints are reachable; any
+  other route is refused even with a valid token (`403 ACCESS_DENIED`), so a new endpoint stays
+  closed until it gets its own rule.
+- **No call to the identity provider per request:** the public keys are cached (5 minutes, and
+  fetched again when a token names an unknown key, e.g. after key rotation) and fetched with the
+  same connect/read timeouts as every other external call, so a slow provider can't hold
+  requests. Verifying a signature takes about 0.04 ms. If the provider is unreachable when the
+  keys must be refreshed, requests fail until it is back (keeping the last keys and answering
+  `503` is a next step).
+- Stateless: no sessions or cookies, so no CSRF protection is needed. Health and metrics stay open;
+  in production they belong on a separate, internal management port.
+- `game.security.enabled=false` (env `SECURITY_ENABLED=false`) switches authentication off, e.g.
+  for a local load test without tokens.
 - Rate limiting per client belongs at the API gateway in production (it would also throttle a
   load test from one IP).
 - Input validation on all ids, numbers and headers; only parameterized SQL; uniform error
   responses without internals.
 - Containers run as a non-root user; credentials come from environment variables (the values in
-  `docker-compose.yml` are local-demo only).
+  `docker-compose.yml` are local-demo only). Compose publishes the mocks (which hand out trusted
+  tokens to anyone) and Postgres on `127.0.0.1` only; only nginx is reachable from the network.
 - Score plausibility: range-checked against the level's maximum. Real anti-cheat (server-side
   scoring, minimum battle durations) is a next step.
 
 ## Next steps for production
 
-- JWT authentication (see Security) and per-client rate limiting at the gateway.
+- Keep using the last known public keys when the identity provider is unreachable, and answer
+  `503` instead of `500` when no keys could be loaded at all.
+- A real identity provider instead of the mock token issuer, and per-client rate limiting at the
+  gateway.
 - Postgres with a replica and automatic failover; partition `battle` and the daily tables by day,
-  with retention.
+  with retention (`leaderboard_sync` is already cleaned up; how long to keep battles and daily
+  scores is a business decision).
 - Change events from Config/Profile/News to invalidate caches immediately instead of TTLs.
 - API improvements: a batch display-name call (one call instead of ~15 per `getPlayer`) and a
   "players around me" leaderboard query.
@@ -375,7 +452,8 @@ Metrics (incl. circuit-breaker states and relay counters): `GET /actuator/metric
 
 ```text
 game-backend/     the service (Spring Boot), Flyway schema, unit + integration tests, Dockerfile
-mock-services/    Leaderboard, Profile, News, Config mocks with injectable latency/failures
+mock-services/    Leaderboard, Profile, News, Config mocks with injectable latency/failures,
+                  and a mock token issuer (JWTs + JWKS)
 nginx/            load balancer config for the two backend instances
 load-test/        k6 script
 docker-compose.yml

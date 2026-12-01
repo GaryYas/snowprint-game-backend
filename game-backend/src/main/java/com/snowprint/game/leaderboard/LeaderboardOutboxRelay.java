@@ -46,29 +46,35 @@ public class LeaderboardOutboxRelay {
         this.abandoned = meters.counter("leaderboard.outbox.relay", "outcome", "abandoned");
     }
 
+    /** Runs {@link #relayDueUpdates()} every {@code game.sync.relay-interval}, if the relay is enabled. */
     @Scheduled(fixedDelayString = "${game.sync.relay-interval}")
-    void scheduled() {
+    void relayOnSchedule() {
         if (!settings.relayEnabled()) {
             return;
         }
         try {
-            runOnce();
+            relayDueUpdates();
         } catch (RuntimeException e) {
             log.warn("Leaderboard relay run failed: {}", e.toString());
         }
     }
 
-    /** Processes one batch of due rows; returns how many were delivered. */
-    public int runOnce() {
+    /**
+     * Delivers one batch of due leaderboard updates. Updates for days that are too old are
+     * abandoned; updates that fail again get a retry with backoff.
+     *
+     * @return how many updates were delivered
+     */
+    public int relayDueUpdates() {
         Instant now = clock.instant();
         int deliveredNow = 0;
         for (PendingSync pending : syncs.claimDue(now, now.plus(settings.claimTimeout()), settings.batchSize())) {
-            if (GameDay.end(pending.day()).plus(settings.giveUpAfter()).isBefore(now)) {
+            if (GameDay.endOf(pending.day()).plus(settings.giveUpAfter()).isBefore(now)) {
                 log.error("Abandoning leaderboard update for {} on {} (total {}, version {}) after {} attempts",
                         pending.playerId(), pending.day(), pending.total(), pending.version(), pending.attempts());
                 syncs.abandon(pending.playerId(), pending.day(), pending.version(), now);
                 abandoned.increment();
-            } else if (sync.deliver(pending.playerId(), pending.day(), pending.total(), pending.version()).isPresent()) {
+            } else if (sync.deliverDailyTotal(pending.playerId(), pending.day(), pending.total(), pending.version()).isPresent()) {
                 delivered.increment();
                 deliveredNow++;
             } else {

@@ -50,16 +50,41 @@ public class LeaderboardStore {
         this.rebuildIntervalNanos = rebuildInterval.toNanos();
     }
 
-    public UpdateResult update(LocalDate day, String playerId, long score, Long version) {
+    /**
+     * Sets the player's score on that day's board, unless the stored version is the same or newer.
+     *
+     * @param day      the game day of the board
+     * @param playerId the player
+     * @param score    the player's total score for the day
+     * @param version  the update's version, or {@code null} to always apply it (the stored version
+     *                 then increases by one)
+     * @return whether it was applied, the stored score and version, and the player's exact position
+     */
+    public UpdateResult updateScore(LocalDate day, String playerId, long score, Long version) {
         return board(day).update(playerId, score, version);
     }
 
-    public Optional<Position> position(LocalDate day, String playerId) {
+    /**
+     * Finds the player's position on that day's board (from the read snapshot).
+     *
+     * @param day      the game day of the board
+     * @param playerId the player
+     * @return the position and score, or empty if the player has no score that day
+     */
+    public Optional<Position> findPosition(LocalDate day, String playerId) {
         return board(day).snapshot().position(playerId);
     }
 
-    /** Entries at positions {@code start..end} (1-based, inclusive). */
-    public List<Entry> range(LocalDate day, int start, int end) {
+    /**
+     * Returns the entries at positions {@code start..end} of that day's board (from the read
+     * snapshot).
+     *
+     * @param day   the game day of the board
+     * @param start the first position, 1-based
+     * @param end   the last position, inclusive
+     * @return the entries in rank order; fewer (or none) if the board is shorter
+     */
+    public List<Entry> findRange(LocalDate day, int start, int end) {
         return board(day).snapshot().range(start, end);
     }
 

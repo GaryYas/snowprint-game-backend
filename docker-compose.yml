@@ -13,6 +13,7 @@ x-game-backend: &game-backend
     DB_PASSWORD: game          # local demo only; in production from a secret store
     DB_POOL_SIZE: "40"
     MOCKS_URL: http://mock-services:8081
+    AUTH_URL: http://mock-services:8081     # identity provider: public keys for JWT checks
   depends_on:
     postgres:
       condition: service_healthy
@@ -36,7 +37,7 @@ services:
     volumes:
       - pgdata:/var/lib/postgresql/data
     ports:
-      - "5432:5432"
+      - "127.0.0.1:5432:5432"   # this machine only: demo credentials
 
   mock-services:
     build:
@@ -44,7 +45,9 @@ services:
       dockerfile: mock-services/Dockerfile
     image: snowprint/mock-services:local
     ports:
-      - "8081:8081"
+      # This machine only: the mock token issuer gives a trusted token to anyone who asks, and the
+      # fault endpoints change the mocks' behaviour. Backends and k6 use the internal network.
+      - "127.0.0.1:8081:8081"
     restart: unless-stopped
 
   game-backend-1: *game-backend

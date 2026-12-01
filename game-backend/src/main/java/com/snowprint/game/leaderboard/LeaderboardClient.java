@@ -44,8 +44,15 @@ public class LeaderboardClient {
         this.caller = caller;
     }
 
-    /** The player's position on that day's board, or empty if the player has no score that day. */
-    public Optional<LeaderboardPosition> position(String playerId, LocalDate day) {
+    /**
+     * Fetches the player's position on that day's leaderboard.
+     *
+     * @param playerId the player
+     * @param day      the game day of the board
+     * @return the player's position and score, or empty if the player has no score that day
+     * @throws RuntimeException if the call failed, timed out or was rejected by the bulkhead or circuit breaker
+     */
+    public Optional<LeaderboardPosition> fetchPosition(String playerId, LocalDate day) {
         return caller.call(SERVICE, () -> {
             try {
                 return Optional.ofNullable(rest.get()
@@ -58,8 +65,16 @@ public class LeaderboardClient {
         });
     }
 
-    /** Entries at positions {@code start..end} (1-based, inclusive) of that day's board. */
-    public List<LeaderboardEntry> range(int start, int end, LocalDate day) {
+    /**
+     * Fetches the entries at positions {@code start..end} of that day's leaderboard.
+     *
+     * @param start the first position, 1-based
+     * @param end   the last position, inclusive
+     * @param day   the game day of the board
+     * @return the entries in rank order; fewer (or none) if the board is shorter
+     * @throws RuntimeException if the call failed, timed out or was rejected by the bulkhead or circuit breaker
+     */
+    public List<LeaderboardEntry> fetchRange(int start, int end, LocalDate day) {
         List<LeaderboardEntry> entries = caller.call(SERVICE, () -> rest.get()
                 .uri("/getLeaderboard/{start}/{end}?day={day}", start, end, day)
                 .retrieve()
@@ -68,10 +83,19 @@ public class LeaderboardClient {
     }
 
     /**
-     * Sets the player's total for that day and returns the player's new position. Safe to retry
-     * and to reorder thanks to {@code version}.
+     * Sets the player's total score for that day on the leaderboard.
+     * <p>
+     * Safe to retry and to reorder: the Leaderboard ignores an update whose {@code version} isn't
+     * newer than the one it has.
+     *
+     * @param playerId the player
+     * @param total    the player's total score for the day (absolute, not an increment)
+     * @param day      the game day of the board
+     * @param version  the version of this total; increases with every change
+     * @return the player's position including this total
+     * @throws RuntimeException if the call failed, timed out or was rejected by the bulkhead or circuit breaker
      */
-    public int update(String playerId, long total, LocalDate day, long version) {
+    public int updateScore(String playerId, long total, LocalDate day, long version) {
         ScoreUpdate result = caller.call(SERVICE, () -> rest.post()
                 .uri("/updateLeaderboardScore/{playerId}/score/{score}?day={day}&version={version}",
                         playerId, total, day, version)

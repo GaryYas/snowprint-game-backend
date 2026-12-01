@@ -21,7 +21,14 @@ public class ConfigClient {
         this.caller = caller;
     }
 
-    public GameConfig fetch() {
+    /**
+     * Fetches the game config from the Config service.
+     *
+     * @return the config with all levels
+     * @throws IllegalStateException if the service answered without a body
+     * @throws RuntimeException if the call failed, timed out or was rejected by the bulkhead or circuit breaker
+     */
+    public GameConfig fetchConfig() {
         GameConfig config = caller.call("config", () -> rest.get()
                 .uri("/getConfig")
                 .retrieve()

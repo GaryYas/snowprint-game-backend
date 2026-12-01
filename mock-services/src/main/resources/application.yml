@@ -15,6 +15,11 @@ management:
         include: health
 
 mock:
+  # Mock identity provider: issues RS256 JWTs (sub = playerId) and publishes the public key.
+  auth:
+    issuer: snowprint-mock-auth
+    audience: snowprint-game-api
+    token-ttl: 1h
   # Injected latency (ms) and failure rate (0..1) per service; change at runtime with
   # PUT /admin/faults/{service}?latencyMs=..&failureRate=..
   faults:

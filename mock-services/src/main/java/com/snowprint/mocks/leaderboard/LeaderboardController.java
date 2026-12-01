@@ -38,30 +38,30 @@ class LeaderboardController {
     @GetMapping("/getLeaderboardPosition/{playerId}")
     Position position(@PathVariable String playerId,
                       @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate day) {
-        faults.apply("leaderboard");
-        return store.position(dayOrToday(day), playerId)
+        faults.applyFault("leaderboard");
+        return store.findPosition(dayOrToday(day), playerId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "player has no score on this day"));
     }
 
     @GetMapping("/getLeaderboard/{startPosition}/{endPosition}")
     List<LeaderboardStore.Entry> range(@PathVariable int startPosition, @PathVariable int endPosition,
                                  @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate day) {
-        faults.apply("leaderboard");
+        faults.applyFault("leaderboard");
         if (startPosition < 1 || endPosition < startPosition || endPosition - startPosition >= MAX_RANGE) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid range");
         }
-        return store.range(dayOrToday(day), startPosition, endPosition);
+        return store.findRange(dayOrToday(day), startPosition, endPosition);
     }
 
     @PostMapping("/updateLeaderboardScore/{playerId}/score/{score}")
     UpdateResult update(@PathVariable String playerId, @PathVariable long score,
                         @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE) LocalDate day,
                         @RequestParam(required = false) Long version) {
-        faults.apply("leaderboard");
+        faults.applyFault("leaderboard");
         if (score < 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "score must not be negative");
         }
-        return store.update(dayOrToday(day), playerId, score, version);
+        return store.updateScore(dayOrToday(day), playerId, score, version);
     }
 
     private static LocalDate dayOrToday(LocalDate day) {

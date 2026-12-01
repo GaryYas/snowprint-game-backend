@@ -30,7 +30,16 @@ public class LeaderboardOutboxRepository {
         this.jdbc = jdbc;
     }
 
-    /** Records that {@code total}/{@code version} must reach the Leaderboard (keeps only the newest). */
+    /**
+     * Records that a daily total must still reach the Leaderboard; keeps only the newest version.
+     *
+     * @param playerId the player
+     * @param day      the game day the total belongs to
+     * @param total    the player's total score for that day
+     * @param version  the version of this total
+     * @param now      the current time; the relay picks the row up one second later if the
+     *                 request hasn't delivered it by then
+     */
     public void upsertPending(String playerId, LocalDate day, long total, long version, Instant now) {
         jdbc.sql("""
                 INSERT INTO leaderboard_sync (player_id, day, total, version, next_attempt_at)
@@ -44,10 +53,17 @@ public class LeaderboardOutboxRepository {
                 .param("d", day)
                 .param("total", total)
                 .param("version", version)
-                .param("due", GameDay.utc(now.plus(FIRST_RETRY)))
+                .param("due", GameDay.toTimestamp(now.plus(FIRST_RETRY)))
                 .update();
     }
 
+    /**
+     * Marks a version as delivered. An older version reported late never lowers it.
+     *
+     * @param playerId the player
+     * @param day      the game day
+     * @param version  the version the Leaderboard accepted
+     */
     public void markSynced(String playerId, LocalDate day, long version) {
         jdbc.sql("""
                 UPDATE leaderboard_sync SET synced_version = GREATEST(synced_version, :version), attempts = 0
@@ -60,28 +76,20 @@ public class LeaderboardOutboxRepository {
     }
 
     /**
-     * Schedules the next attempt, only if the row still holds the version that was tried: a newer
-     * total written meanwhile keeps its own (earlier) retry time.
+     * Schedules the next delivery attempt, only if the row still holds the version that was tried:
+     * a newer total written meanwhile keeps its own (earlier) retry time.
+     *
+     * @param playerId      the player
+     * @param day           the game day
+     * @param version       the version that failed to be delivered
+     * @param nextAttemptAt when to try again
      */
     public void scheduleRetry(String playerId, LocalDate day, long version, Instant nextAttemptAt) {
         jdbc.sql("""
                 UPDATE leaderboard_sync SET attempts = attempts + 1, next_attempt_at = :next
                 WHERE player_id = :p AND day = :d AND version = :version
                 """)
-                .param("next", GameDay.utc(nextAttemptAt))
-                .param("p", playerId)
-                .param("d", day)
-                .param("version", version)
-                .update();
-    }
-
-    /** Gives up on the row, only if it still holds the version that was tried. */
-    public void abandon(String playerId, LocalDate day, long version, Instant now) {
-        jdbc.sql("""
-                UPDATE leaderboard_sync SET abandoned_at = :now
-                WHERE player_id = :p AND day = :d AND version = :version
-                """)
-                .param("now", GameDay.utc(now))
+                .param("next", GameDay.toTimestamp(nextAttemptAt))
                 .param("p", playerId)
                 .param("d", day)
                 .param("version", version)
@@ -89,9 +97,36 @@ public class LeaderboardOutboxRepository {
     }
 
     /**
-     * Claims up to {@code limit} due rows in one statement: {@code SKIP LOCKED} lets several
-     * instances run the relay without taking the same rows, and pushing {@code next_attempt_at}
-     * to {@code claimUntil} hands the row to another instance if this one dies mid-send.
+     * Gives up delivering a row, only if it still holds the version that was tried.
+     *
+     * @param playerId the player
+     * @param day      the game day
+     * @param version  the version that is given up
+     * @param now      the current time, stored as the time it was given up
+     */
+    public void abandon(String playerId, LocalDate day, long version, Instant now) {
+        jdbc.sql("""
+                UPDATE leaderboard_sync SET abandoned_at = :now
+                WHERE player_id = :p AND day = :d AND version = :version
+                """)
+                .param("now", GameDay.toTimestamp(now))
+                .param("p", playerId)
+                .param("d", day)
+                .param("version", version)
+                .update();
+    }
+
+    /**
+     * Claims rows whose delivery is due, so that only this instance sends them.
+     * <p>
+     * {@code SKIP LOCKED} lets several instances run the relay without taking the same rows, and
+     * pushing {@code next_attempt_at} to {@code claimUntil} hands the row to another instance if
+     * this one dies mid-send.
+     *
+     * @param now        the current time; rows due at or before it are claimed
+     * @param claimUntil until when the claimed rows are reserved for this instance
+     * @param limit      the maximum number of rows to claim
+     * @return the claimed rows
      */
     public List<PendingSync> claimDue(Instant now, Instant claimUntil, int limit) {
         return jdbc.sql("""
@@ -104,10 +139,33 @@ public class LeaderboardOutboxRepository {
                     FOR UPDATE SKIP LOCKED)
                 RETURNING player_id, day, total, version, attempts
                 """)
-                .param("claimUntil", GameDay.utc(claimUntil))
-                .param("now", GameDay.utc(now))
+                .param("claimUntil", GameDay.toTimestamp(claimUntil))
+                .param("now", GameDay.toTimestamp(now))
                 .param("limit", limit)
                 .query(PendingSync.class)
                 .list();
+    }
+
+    /**
+     * Deletes finished rows of days before {@code day}: delivered, or abandoned by the relay.
+     * <p>
+     * Rows still waiting for delivery are never deleted. Deletes at most {@code limit} rows, so one
+     * call holds few locks; call it again until it deletes fewer.
+     *
+     * @param day   rows of days before this one may be deleted
+     * @param limit the maximum number of rows to delete
+     * @return how many rows were deleted
+     */
+    public int deleteFinishedBefore(LocalDate day, int limit) {
+        return jdbc.sql("""
+                DELETE FROM leaderboard_sync
+                WHERE (player_id, day) IN (
+                    SELECT player_id, day FROM leaderboard_sync
+                    WHERE day < :day AND (synced_version >= version OR abandoned_at IS NOT NULL)
+                    LIMIT :limit)
+                """)
+                .param("day", day)
+                .param("limit", limit)
+                .update();
     }
 }

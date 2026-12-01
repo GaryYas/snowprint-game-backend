@@ -14,32 +14,82 @@ public class ApiException extends ErrorResponseException {
         super(status, problem(status, code, message), null);
     }
 
+    /**
+     * Builds the problem detail body used for all client-visible errors.
+     *
+     * @param status the HTTP status
+     * @param code   the stable machine-readable error code, e.g. {@code DAILY_LIMIT_REACHED}
+     * @param detail the human-readable explanation
+     * @return the problem detail with {@code code} as an extra property
+     */
     public static ProblemDetail problem(HttpStatus status, String code, String detail) {
         ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
         problem.setProperty("code", code);
         return problem;
     }
 
+    /**
+     * Creates a 400 Bad Request error.
+     *
+     * @param code    the stable machine-readable error code
+     * @param message the human-readable explanation
+     * @return the exception to throw
+     */
     public static ApiException badRequest(String code, String message) {
         return new ApiException(HttpStatus.BAD_REQUEST, code, message);
     }
 
+    /**
+     * Creates a 404 Not Found error.
+     *
+     * @param code    the stable machine-readable error code
+     * @param message the human-readable explanation
+     * @return the exception to throw
+     */
     public static ApiException notFound(String code, String message) {
         return new ApiException(HttpStatus.NOT_FOUND, code, message);
     }
 
+    /**
+     * Creates a 409 Conflict error.
+     *
+     * @param code    the stable machine-readable error code
+     * @param message the human-readable explanation
+     * @return the exception to throw
+     */
     public static ApiException conflict(String code, String message) {
         return new ApiException(HttpStatus.CONFLICT, code, message);
     }
 
+    /**
+     * Creates a 410 Gone error.
+     *
+     * @param code    the stable machine-readable error code
+     * @param message the human-readable explanation
+     * @return the exception to throw
+     */
     public static ApiException gone(String code, String message) {
         return new ApiException(HttpStatus.GONE, code, message);
     }
 
+    /**
+     * Creates a 429 Too Many Requests error.
+     *
+     * @param code    the stable machine-readable error code
+     * @param message the human-readable explanation
+     * @return the exception to throw
+     */
     public static ApiException tooManyRequests(String code, String message) {
         return new ApiException(HttpStatus.TOO_MANY_REQUESTS, code, message);
     }
 
+    /**
+     * Creates a 503 Service Unavailable error.
+     *
+     * @param code    the stable machine-readable error code
+     * @param message the human-readable explanation
+     * @return the exception to throw
+     */
     public static ApiException unavailable(String code, String message) {
         return new ApiException(HttpStatus.SERVICE_UNAVAILABLE, code, message);
     }

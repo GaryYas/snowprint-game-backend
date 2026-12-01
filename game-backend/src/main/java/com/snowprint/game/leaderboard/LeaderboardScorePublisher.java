@@ -28,15 +28,19 @@ public class LeaderboardScorePublisher {
     }
 
     /**
-     * Sends one versioned update and marks it synced.
+     * Sends the player's daily total to the Leaderboard and, if it was accepted, marks it synced.
      *
-     * @return the player's new position (including this score), or empty if the Leaderboard
-     *         didn't take it (the relay retries)
+     * @param playerId the player
+     * @param day      the game day the total belongs to
+     * @param total    the player's total score for that day
+     * @param version  the version of this total
+     * @return the player's new position (including this total), or empty if the Leaderboard
+     *         couldn't be reached; the update then stays pending for the relay
      */
-    public Optional<Integer> deliver(String playerId, LocalDate day, long total, long version) {
+    public Optional<Integer> deliverDailyTotal(String playerId, LocalDate day, long total, long version) {
         int position;
         try {
-            position = leaderboard.update(playerId, total, day, version);
+            position = leaderboard.updateScore(playerId, total, day, version);
         } catch (RuntimeException e) {
             log.warn("Leaderboard update for {} on {} failed, relay will retry: {}", playerId, day, e.toString());
             return Optional.empty();

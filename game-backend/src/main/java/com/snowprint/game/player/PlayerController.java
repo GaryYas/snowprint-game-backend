@@ -16,7 +16,13 @@ class PlayerController {
         this.players = players;
     }
 
-    /** Returns (or creates) the aggregated player state. Has side effects, so never cacheable. */
+    /**
+     * Returns the player's state; see {@link PlayerService#getPlayer}. Has side effects (creates
+     * the player, updates lastActive), so the response must never be cached.
+     *
+     * @param playerId the player
+     * @return the player's state, with {@code Cache-Control: no-store}
+     */
     @GetMapping("/getPlayer/{playerId}")
     ResponseEntity<GetPlayerResponse> getPlayer(@PathVariable String playerId) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(players.getPlayer(playerId));

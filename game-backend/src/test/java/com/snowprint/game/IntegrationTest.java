@@ -71,6 +71,7 @@ public abstract class IntegrationTest {
         registry.add("game.external.news-url", SERVICES::baseUrl);
         registry.add("game.external.config-url", SERVICES::baseUrl);
         registry.add("game.sync.relay-enabled", () -> "false");   // tests trigger the relay themselves
+        registry.add("game.security.jwk-set-uri", () -> SERVICES.baseUrl() + "/.well-known/jwks.json");
     }
 
     @TestConfiguration
@@ -101,13 +102,17 @@ public abstract class IntegrationTest {
         stubDefaultServices();
         jdbc.sql("TRUNCATE player, daily_level_starts, battle, daily_score, leaderboard_sync, config_snapshot").update();
         caches.invalidateAll();
-        configService.invalidate();
-        resilience.resetAll();
+        configService.invalidateCache();
+        resilience.resetCircuitBreakers();
         clock.set(NOON);
     }
 
-    /** Healthy external services: two levels (max 3 and 5 per day), one news item, empty leaderboard. */
+    /**
+     * Healthy external services: two levels (max 3 and 5 per day), one news item, empty leaderboard,
+     * and the test identity provider's public key.
+     */
     protected static void stubDefaultServices() {
+        SERVICES.stubFor(get(urlPathEqualTo("/.well-known/jwks.json")).willReturn(okJson(TestTokens.publicKeys())));
         SERVICES.stubFor(get(urlPathEqualTo("/getConfig")).willReturn(okJson("""
                 {"levels": [
                   {"id": 1, "name": "Frozen Outpost", "maxAttemptsPerDay": 3, "maxScore": 1000},
@@ -128,7 +133,7 @@ public abstract class IntegrationTest {
     }
 
     protected ResponseEntity<JsonNode> startBattle(String playerId, int levelId, String idempotencyKey) {
-        HttpHeaders headers = new HttpHeaders();
+        HttpHeaders headers = authorized(playerId);
         if (idempotencyKey != null) {
             headers.set("Idempotency-Key", idempotencyKey);
         }
@@ -141,12 +146,20 @@ public abstract class IntegrationTest {
     }
 
     protected ResponseEntity<JsonNode> completeBattle(String playerId, String battleId, int score) {
-        return http.exchange("/completeBattle/{p}/battleId/{b}/score/{s}", HttpMethod.POST, HttpEntity.EMPTY,
-                JsonNode.class, playerId, battleId, score);
+        return http.exchange("/completeBattle/{p}/battleId/{b}/score/{s}", HttpMethod.POST,
+                new HttpEntity<>(authorized(playerId)), JsonNode.class, playerId, battleId, score);
     }
 
     protected ResponseEntity<JsonNode> getPlayer(String playerId) {
-        return http.getForEntity("/getPlayer/{p}", JsonNode.class, playerId);
+        return http.exchange("/getPlayer/{p}", HttpMethod.GET, new HttpEntity<>(authorized(playerId)), JsonNode.class,
+                playerId);
+    }
+
+    /** Headers with a valid access token for the player, issued now (by the test clock). */
+    protected HttpHeaders authorized(String playerId) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setBearerAuth(TestTokens.forPlayer(playerId, clock.instant()));
+        return headers;
     }
 
     /** Runs {@code task} {@code count} times at the same moment and returns all results. */

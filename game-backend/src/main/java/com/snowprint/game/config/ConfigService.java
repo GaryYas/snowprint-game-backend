@@ -41,7 +41,16 @@ public class ConfigService {
                 key -> fetchAndSnapshot());
     }
 
-    public GameConfig current() {
+    /**
+     * Returns the current game config.
+     * <p>
+     * From memory if fresh, otherwise from the Config service; if that fails, the last known
+     * config (in memory, or the snapshot in Postgres after a restart).
+     *
+     * @return the game config
+     * @throws ApiException 503 {@code CONFIG_UNAVAILABLE} if no config is available at all
+     */
+    public GameConfig currentConfig() {
         try {
             return cache.get(KEY).get(deadline.toMillis(), TimeUnit.MILLISECONDS);
         } catch (InterruptedException e) {
@@ -55,13 +64,13 @@ public class ConfigService {
     }
 
     //todo: remove , this is not right way to do it
-    /** For tests. */
-    public void invalidate() {
+    /** Forgets the config held in memory, so the next call loads it again. For tests. */
+    public void invalidateCache() {
         cache.invalidateAll();
     }
 
     private GameConfig fetchAndSnapshot() {
-        GameConfig loaded = client.fetch();
+        GameConfig loaded = client.fetchConfig();
         try {
             snapshots.save(loaded);
         } catch (RuntimeException e) {

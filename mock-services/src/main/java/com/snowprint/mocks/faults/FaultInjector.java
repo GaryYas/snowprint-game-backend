@@ -12,7 +12,7 @@ import com.snowprint.mocks.MockProperties;
 import com.snowprint.mocks.MockProperties.Fault;
 
 /**
- * Makes a mock slow or failing on demand. Every mock endpoint calls {@link #apply(String)}
+ * Makes a mock slow or failing on demand. Every mock endpoint calls {@link #applyFault(String)}
  * first. Faults start from configuration and can be changed at runtime through
  * {@link FaultsController}.
  */
@@ -25,7 +25,14 @@ public class FaultInjector {
         faults.putAll(properties.faults());
     }
 
-    public void apply(String service) {
+    /**
+     * Applies the service's configured fault: waits for its latency, then fails a share of calls.
+     *
+     * @param service the service name ({@code leaderboard}, {@code profile}, {@code news} or
+     *                {@code config})
+     * @throws ResponseStatusException 503 for the configured share of calls
+     */
+    public void applyFault(String service) {
         Fault fault = faults.getOrDefault(service, Fault.NONE);
         if (fault.latencyMs() > 0) {
             try {
@@ -39,11 +46,22 @@ public class FaultInjector {
         }
     }
 
-    public void set(String service, Fault fault) {
+    /**
+     * Sets the fault of a service, replacing the previous one.
+     *
+     * @param service the service name
+     * @param fault   latency and failure rate; {@link Fault#NONE} for a healthy service
+     */
+    public void setFault(String service, Fault fault) {
         faults.put(service, fault);
     }
 
-    public Map<String, Fault> all() {
+    /**
+     * Returns the current faults.
+     *
+     * @return service name → fault, for every service that has one
+     */
+    public Map<String, Fault> allFaults() {
         return Map.copyOf(faults);
     }
 }

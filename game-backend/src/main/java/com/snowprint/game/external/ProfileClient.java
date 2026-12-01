@@ -22,7 +22,14 @@ public class ProfileClient {
         this.caller = caller;
     }
 
-    public String displayName(String playerId) {
+    /**
+     * Fetches a player's display name from the PlayerProfile service.
+     *
+     * @param playerId the player
+     * @return the display name, or {@code null} if the service returned none
+     * @throws RuntimeException if the call failed, timed out or was rejected by the bulkhead or circuit breaker
+     */
+    public String fetchDisplayName(String playerId) {
         DisplayName name = caller.call("profile", () -> rest.get()
                 .uri("/getPlayerDisplayName/{playerId}", playerId)
                 .retrieve()

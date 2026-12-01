@@ -68,15 +68,25 @@ public class ResilientCaller {
         TaggedRetryMetrics.ofRetryRegistry(retries).bindTo(meters);
     }
 
-    /** Runs {@code call} against {@code service} with bulkhead, circuit breaker and one retry. */
+    /**
+     * Runs a call to an external service with bulkhead, circuit breaker and one retry.
+     *
+     * @param service the service name ({@code config}, {@code news}, {@code profile} or
+     *                {@code leaderboard}); each has its own bulkhead and circuit breaker
+     * @param call    the HTTP call
+     * @param <T>     the call's result type
+     * @return the call's result
+     * @throws RuntimeException the call's last failure, or a rejection by the bulkhead or the open
+     *         circuit breaker
+     */
     public <T> T call(String service, Supplier<T> call) {
         Supplier<T> decorated = Bulkhead.decorateSupplier(bulkheads.bulkhead(service), call);
         decorated = CircuitBreaker.decorateSupplier(circuitBreakers.circuitBreaker(service), decorated);
         return Retry.decorateSupplier(retries.retry(service), decorated).get();
     }
 
-    /** For tests: close all circuit breakers and forget recorded calls. */
-    public void resetAll() {
+    /** Closes all circuit breakers and forgets their recorded calls. For tests. */
+    public void resetCircuitBreakers() {
         circuitBreakers.getAllCircuitBreakers().forEach(CircuitBreaker::reset);
     }
 

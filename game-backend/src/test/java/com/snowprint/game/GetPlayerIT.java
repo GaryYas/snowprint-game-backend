@@ -92,7 +92,7 @@ class GetPlayerIT extends IntegrationTest {
     @Test
     void whenConfigIsDownTheLastSnapshotIsUsed() {
         getPlayer("p1");                      // loads config once and stores the snapshot
-        configService.invalidate();           // e.g. after a restart: nothing in memory
+        configService.invalidateCache();           // e.g. after a restart: nothing in memory
         SERVICES.stubFor(get(urlPathEqualTo("/getConfig")).willReturn(serviceUnavailable()));
 
         JsonNode body = getPlayer("p1").getBody();

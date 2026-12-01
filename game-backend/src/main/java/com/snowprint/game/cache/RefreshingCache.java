@@ -47,6 +47,13 @@ public final class RefreshingCache<K, V> {
                 .buildAsync(key -> new Stamped<>(loader.apply(key), System.nanoTime()));
     }
 
+    /**
+     * Returns the value for a key, following the freshness rules above.
+     *
+     * @param key the key
+     * @return a future with the value: fresh, or the last known value if refreshing is slow or
+     *         fails; it fails only if nothing can be loaded and no value is known
+     */
     public CompletableFuture<V> get(K key) {
         if (cache == null) {
             return CompletableFuture.supplyAsync(() -> loader.apply(key), executor);
@@ -65,6 +72,7 @@ public final class RefreshingCache<K, V> {
                 .thenApply(Stamped::value);
     }
 
+    /** Forgets all values, so the next call for any key loads again. */
     public void invalidateAll() {
         if (cache != null) {
             cache.synchronous().invalidateAll();

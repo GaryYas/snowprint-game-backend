@@ -13,6 +13,11 @@ import org.springframework.boot.context.properties.ConfigurationPropertiesScan;
 @ConfigurationPropertiesScan
 public class MockServicesApplication {
 
+    /**
+     * Starts the mock services.
+     *
+     * @param args command-line arguments, passed to Spring Boot
+     */
     public static void main(String[] args) {
         SpringApplication.run(MockServicesApplication.class, args);
     }

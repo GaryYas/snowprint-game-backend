@@ -71,8 +71,20 @@ public class PlayerService {
         this.radius = properties.player().aroundRadius();
     }
 
+    /**
+     * Returns the player's state: lastActive, the levels with today's starts, the leaderboard and
+     * the news.
+     * <p>
+     * Parts from other services that fail or miss the deadline are left out and listed in
+     * {@code degraded}, instead of failing the request.
+     *
+     * @param rawPlayerId the player id from the URL, not yet validated; the player is created on
+     *                    first contact
+     * @return the player's state, possibly partial
+     * @throws com.snowprint.game.common.ApiException 400 {@code INVALID_PLAYER_ID}
+     */
     public GetPlayerResponse getPlayer(String rawPlayerId) {
-        String playerId = Ids.playerId(rawPlayerId);
+        String playerId = Ids.validPlayerId(rawPlayerId);
         PlayerState playerState = state.recordActivityAndLoad(playerId);
         LocalDate day = playerState.day();
         long deadlineNanos = System.nanoTime() + deadline.toNanos();
@@ -80,10 +92,10 @@ public class PlayerService {
 
         // Everything independent starts at once. Display names are looked up as soon as the list
         // they belong to arrives, so one slow service only degrades its own part.
-        CompletableFuture<GameConfig> configFuture = CompletableFuture.supplyAsync(configService::current, executor);
-        CompletableFuture<List<NewsItem>> newsFuture = cache.news(newsCount);
+        CompletableFuture<GameConfig> configFuture = CompletableFuture.supplyAsync(configService::currentConfig, executor);
+        CompletableFuture<List<NewsItem>> newsFuture = cache.latestNews(newsCount);
         CompletableFuture<List<Ranked>> topEntriesFuture =
-                cache.top(day).thenApply(entries -> LeaderboardSlices.ranked(entries, 1));
+                cache.topEntries(day).thenApply(entries -> LeaderboardSlices.ranked(entries, 1));
         CompletableFuture<LeaderboardWindow> windowFuture =
                 CompletableFuture.supplyAsync(() -> loadPlayerWindow(playerId, day), executor);
         CompletableFuture<Map<String, String>> ownNameFuture = namesOf(Stream.of(playerId));
@@ -123,17 +135,17 @@ public class PlayerService {
 
     /** The player's own entry and up to {@code radius} neighbours (two Leaderboard calls). */
     private LeaderboardWindow loadPlayerWindow(String playerId, LocalDate day) {
-        Optional<LeaderboardPosition> position = leaderboard.position(playerId, day);
+        Optional<LeaderboardPosition> position = leaderboard.fetchPosition(playerId, day);
         for (int attempt = 0; attempt < 2 && position.isPresent(); attempt++) {
             int start = Math.max(1, position.get().position() - radius - 1);
             int end = position.get().position() + radius + 1;
             Optional<LeaderboardWindow> window =
-                    LeaderboardSlices.window(leaderboard.range(start, end, day), start, playerId, radius);
+                    LeaderboardSlices.window(leaderboard.fetchRange(start, end, day), start, playerId, radius);
             if (window.isPresent()) {
                 return window.get();
             }
             // Ranks shifted between the two calls: ask again once.
-            position = leaderboard.position(playerId, day);
+            position = leaderboard.fetchPosition(playerId, day);
         }
         return position
                 .map(p -> new LeaderboardWindow(new Ranked(playerId, p.position(), p.score()), List.of()))

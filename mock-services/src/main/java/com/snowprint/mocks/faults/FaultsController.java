@@ -27,7 +27,7 @@ class FaultsController {
 
     @GetMapping
     Map<String, Fault> all() {
-        return faults.all();
+        return faults.allFaults();
     }
 
     @PutMapping("/{service}")
@@ -35,7 +35,7 @@ class FaultsController {
               @RequestParam(defaultValue = "0") long latencyMs,
               @RequestParam(defaultValue = "0") double failureRate) {
         Fault fault = new Fault(latencyMs, failureRate);
-        faults.set(service, fault);
+        faults.setFault(service, fault);
         return fault;
     }
 }

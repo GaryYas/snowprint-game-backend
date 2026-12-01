@@ -154,7 +154,7 @@ class CompleteBattleIT extends IntegrationTest {
                 {"applied": true, "score": 700, "version": 1, "position": 1}""")));
         clock.advance(Duration.ofSeconds(2));
 
-        assertThat(relay.runOnce()).isEqualTo(1);
+        assertThat(relay.relayDueUpdates()).isEqualTo(1);
         assertThat(syncedVersion("p1")).isEqualTo(1);
         SERVICES.verify(moreThanOrExactly(2), postRequestedFor(urlPathEqualTo("/updateLeaderboardScore/p1/score/700"))
                 .withQueryParam("version", equalTo("1")));
@@ -163,7 +163,7 @@ class CompleteBattleIT extends IntegrationTest {
     @Test
     void completingABattleDoesNotNeedTheConfigService() {
         String battleId = startedBattleId("p1", 1);          // the level's max score is stored now
-        configService.invalidate();
+        configService.invalidateCache();
         jdbc.sql("TRUNCATE config_snapshot").update();
         SERVICES.stubFor(get(urlPathEqualTo("/getConfig")).willReturn(serviceUnavailable()));
 

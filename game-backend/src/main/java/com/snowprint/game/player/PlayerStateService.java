@@ -29,11 +29,17 @@ class PlayerStateService {
         this.clock = clock;
     }
 
+    /**
+     * Records the player's activity and loads the player's own data for today.
+     *
+     * @param playerId the validated player id; the player is created on first contact
+     * @return today's game day, lastActive and today's start count per level
+     */
     @Transactional
     public PlayerState recordActivityAndLoad(String playerId) {
         Instant now = clock.instant();
         LocalDate day = GameDay.of(now);
-        players.touch(playerId, now);
-        return new PlayerState(day, players.lastActive(playerId), players.startsOn(playerId, day));
+        players.createOrTouch(playerId, now);
+        return new PlayerState(day, players.findLastActive(playerId), players.findStartCounts(playerId, day));
     }
 }

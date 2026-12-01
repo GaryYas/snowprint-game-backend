@@ -51,27 +51,37 @@ class BattleTransactions {
     }
 
     /**
-     * Inserts the battle first: if the Idempotency-Key was already used, the earlier battle is
+     * Starts a battle on the level and counts it toward the player's daily limit for that level.
+     * <p>
+     * The battle is inserted first: if the Idempotency-Key was already used, the earlier battle is
      * returned and nothing is counted. Otherwise the start is counted; at the daily limit the
      * 429 rolls back the inserted battle too.
+     *
+     * @param playerId       the validated player id; the player is created on first contact
+     * @param level          the level's current config (daily limit and maximum score)
+     * @param idempotencyKey the client's Idempotency-Key, or {@code null} if none was sent
+     * @return the new battle, or the earlier battle started with the same Idempotency-Key, with
+     *         the number of starts on the battle's day and the daily limit
+     * @throws com.snowprint.game.common.ApiException 409 {@code IDEMPOTENCY_KEY_REUSED} if the key
+     *         was used for another level; 429 {@code DAILY_LIMIT_REACHED} if the limit is reached
      */
     @Transactional
-    public StartBattleResponse start(String playerId, LevelConfig level, String idempotencyKey) {
+    public StartBattleResponse startBattle(String playerId, LevelConfig level, String idempotencyKey) {
         Instant now = clock.instant();
         LocalDate day = GameDay.of(now);
-        players.touch(playerId, now);
+        players.createOrTouch(playerId, now);
 
         UUID battleId = UUID.randomUUID();
-        if (!battles.insertStarted(battleId, playerId, level.id(), level.maxScore(), day, idempotencyKey, now)) {
+        if (!battles.insertStartedBattle(battleId, playerId, level.id(), level.maxScore(), day, idempotencyKey, now)) {
             // The key was used before: answer with that battle, as it was stored.
-            KeyedBattle existing = battles.findByIdempotencyKey(playerId, idempotencyKey).orElseThrow();
-            if (existing.levelId() != level.id()) {
+            KeyedBattle existingBattle = battles.findByIdempotencyKey(playerId, idempotencyKey).orElseThrow();
+            if (existingBattle.levelId() != level.id()) {
                 throw ApiException.conflict("IDEMPOTENCY_KEY_REUSED",
-                        "this Idempotency-Key was already used to start a battle on level " + existing.levelId());
+                        "this Idempotency-Key was already used to start a battle on level " + existingBattle.levelId());
             }
-            int startedThatDay = players.startsOn(playerId, existing.day()).getOrDefault(existing.levelId(), 0);
-            return new StartBattleResponse(existing.id(), existing.levelId(), existing.day(), startedThatDay,
-                    level.maxAttemptsPerDay());
+            int startedThatDay = players.findStartCounts(playerId, existingBattle.day()).getOrDefault(existingBattle.levelId(), 0);
+            return new StartBattleResponse(existingBattle.id(), existingBattle.levelId(), existingBattle.day(),
+                    startedThatDay, level.maxAttemptsPerDay());
         }
 
         OptionalInt count = battles.incrementStartsIfBelow(playerId, level.id(), day, level.maxAttemptsPerDay());
@@ -83,18 +93,28 @@ class BattleTransactions {
     }
 
     /**
-     * Completes the battle and adds its score to the total of the day the battle STARTED, and
-     * records the new total for delivery to the Leaderboard, all in one transaction. The score
-     * limit was stored with the battle, so no config is needed here.
+     * Completes the battle and adds its score to the player's total for the day the battle started.
+     * <p>
+     * In the same transaction the new total is recorded for delivery to the Leaderboard. The score
+     * limit was stored with the battle, so no config is needed here. A repeated completion with
+     * the same score returns the stored result instead of adding the score again.
+     *
+     * @param playerId the validated player id; must own the battle
+     * @param battleId the battle to complete
+     * @param score    the battle's score, not negative
+     * @return the battle's day with the player's daily total and its version after this battle
+     * @throws com.snowprint.game.common.ApiException 404 {@code BATTLE_NOT_FOUND}, 409
+     *         {@code BATTLE_ALREADY_COMPLETED}, 400 {@code SCORE_OUT_OF_RANGE} or 410
+     *         {@code BATTLE_EXPIRED}
      */
     @Transactional
-    public CompletionOutcome complete(String playerId, UUID battleId, int score) {
+    public CompletionOutcome completeBattle(String playerId, UUID battleId, int score) {
         Instant now = clock.instant();
-        players.touch(playerId, now);
+        players.createOrTouch(playerId, now);
 
-        Optional<LocalDate> day = battles.complete(battleId, playerId, score, now, now.minus(maxDuration));
+        Optional<LocalDate> day = battles.completeIfStarted(battleId, playerId, score, now, now.minus(maxDuration));
         if (day.isEmpty()) {
-            return replayOrRefuse(playerId, battleId, score);
+            return replayCompletionOrRefuse(playerId, battleId, score);
         }
         DailyTotal total = battles.addToDailyTotal(playerId, day.get(), score);
         syncs.upsertPending(playerId, day.get(), total.total(), total.version(), now);
@@ -102,12 +122,12 @@ class BattleTransactions {
     }
 
     /** A retry of a completion that already succeeded gets the same answer; anything else is refused. */
-    private CompletionOutcome replayOrRefuse(String playerId, UUID battleId, int score) {
-        BattleRow battle = battles.find(battleId, playerId)
+    private CompletionOutcome replayCompletionOrRefuse(String playerId, UUID battleId, int score) {
+        BattleRow battle = battles.findBattle(battleId, playerId)
                 .orElseThrow(() -> ApiException.notFound("BATTLE_NOT_FOUND", "battle not found"));
         if (battle.completed()) {
             if (Objects.equals(battle.score(), score)) {
-                DailyTotal total = battles.dailyTotal(playerId, battle.day()).orElseThrow();
+                DailyTotal total = battles.findDailyTotal(playerId, battle.day()).orElseThrow();
                 return new CompletionOutcome(battle.day(), total.total(), total.version());
             }
             throw ApiException.conflict("BATTLE_ALREADY_COMPLETED", "battle was already completed with another score");
