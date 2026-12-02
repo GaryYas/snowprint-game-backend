@@ -58,6 +58,14 @@ for the external services; Docker must be running):
 All three need `Authorization: Bearer <token>`, and the token's subject must be the `playerId` in
 the URL (see Security).
 
+**Interactive docs:** the API is described by hand in one OpenAPI file,
+[`openapi.yaml`](game-backend/src/main/resources/static/openapi.yaml), served at
+`http://localhost:8080/openapi.yaml`; Swagger UI shows it at `http://localhost:8080/swagger-ui.html`.
+To try a call, get a token from the mock issuer (`POST http://localhost:8081/auth/token/{playerId}`),
+paste it under **Authorize** (Swagger UI doesn't check it; a bad token shows up as `401`), and use the
+same `playerId` in the request. Both are open without a token; `API_DOCS_ENABLED=false` closes them.
+`ApiDocsIT` fails if the file and the real endpoints differ, so a new endpoint can't be left out.
+
 ### `getPlayer` response
 
 ```json
@@ -448,7 +456,7 @@ Metrics (incl. circuit-breaker states and relay counters): `GET /actuator/metric
   audience (`aud` must be `snowprint-game-api`, so a token the same provider issued for another
   service is refused), and **the token's subject must equal the `playerId` in the URL**, so a
   player can only act as themselves (`401 UNAUTHENTICATED` / `403 PLAYER_MISMATCH`).
-- **Allowlist:** only the three game routes and the health/metrics endpoints are reachable; any
+- **Allowlist:** only the three game routes, the health/metrics endpoints and the API docs are reachable; any
   other route is refused even with a valid token (`403 ACCESS_DENIED`), so a new endpoint stays
   closed until it gets its own rule.
 - **No call to the identity provider per request:** the public keys are cached (5 minutes,

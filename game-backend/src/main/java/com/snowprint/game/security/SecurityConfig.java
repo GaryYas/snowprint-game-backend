@@ -74,6 +74,9 @@ import jakarta.servlet.http.HttpServletResponse;
 class SecurityConfig {
 
     private static final Logger log = LoggerFactory.getLogger(SecurityConfig.class);
+    /** The hand-written API description and the Swagger UI page and assets that show it. */
+    private static final String[] API_DOCS = {"/openapi.yaml", "/swagger-ui.html", "/webjars/swagger-ui/**"};
+
     /** The game endpoints: open only to the player named in the URL. */
     private static final RequestMatcher[] GAME_ROUTES = Arrays.stream(new String[] {
                     "/getPlayer/{playerId}", "/startBattle/{playerId}/**", "/completeBattle/{playerId}/**"})
@@ -143,7 +146,7 @@ class SecurityConfig {
 
     /**
      * The security rules of the HTTP API: the game routes ({@code GAME_ROUTES}) only for the
-     * player named in the URL, health and metrics open, everything else denied. A denied request
+     * player named in the URL; health, metrics and the API docs open; everything else denied. A denied request
      * gets 403 {@code PLAYER_MISMATCH} on a game route and 403 {@code ACCESS_DENIED} elsewhere.
      *
      * @param http       Spring Security's builder
@@ -175,6 +178,9 @@ class SecurityConfig {
                 .authorizeHttpRequests(requests -> requests
                         // Health and metrics: in production on a separate, internal management port.
                         .requestMatchers("/actuator/**", "/error").permitAll()
+                        // API description (static/openapi.yaml) and Swagger UI, unless switched off.
+                        .requestMatchers(API_DOCS).access((authentication, context) ->
+                                new AuthorizationDecision(properties.security().apiDocs()))
                         .requestMatchers(GAME_ROUTES).access(ownPlayer())
                         // Allowlist: a new route is closed until it gets its own rule here.
                         .anyRequest().denyAll())

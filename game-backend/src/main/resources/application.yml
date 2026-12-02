@@ -78,3 +78,4 @@ game:
     issuer: snowprint-mock-auth
     audience: snowprint-game-api
     jwk-set-uri: ${AUTH_URL:${MOCKS_URL:http://localhost:8081}}/.well-known/jwks.json
+    api-docs: ${API_DOCS_ENABLED:true}   # /openapi.yaml and /swagger-ui.html; false where they shouldn't be public

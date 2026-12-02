@@ -1,0 +1,218 @@
+openapi: 3.0.3
+info:
+  title: Snowprint game backend
+  version: 1.0.0
+  description: "Token: POST http://localhost:8081/auth/token/{playerId}"
+servers:
+  - url: /
+security:
+  - bearer-jwt: []
+
+paths:
+  /getPlayer/{playerId}:
+    get:
+      tags: [Player]
+      summary: Get the player's state
+      description: Creates the player on first call.
+      parameters:
+        - $ref: '#/components/parameters/PlayerId'
+      responses:
+        '200':
+          description: Player state; missing parts listed in degraded
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/GetPlayerResponse' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/PlayerMismatch' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /startBattle/{playerId}/levelId/{levelId}:
+    post:
+      tags: [Battle]
+      summary: Start a battle
+      description: Counts toward the level's daily limit.
+      parameters:
+        - $ref: '#/components/parameters/PlayerId'
+        - name: levelId
+          in: path
+          required: true
+          schema: { type: integer, example: 3 }
+        - name: Idempotency-Key
+          in: header
+          required: false
+          description: Same key, same battle
+          schema: { type: string, pattern: '^[A-Za-z0-9_.:-]{1,100}$' }
+      responses:
+        '200':
+          description: Started
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/StartBattleResponse' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/PlayerMismatch' }
+        '409':
+          description: Idempotency-Key used for another level
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        '429':
+          description: Daily limit reached
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+  /completeBattle/{playerId}/battleId/{battleId}/score/{score}:
+    post:
+      tags: [Battle]
+      summary: Complete a battle
+      description: Adds the score to the day's total.
+      parameters:
+        - $ref: '#/components/parameters/PlayerId'
+        - name: battleId
+          in: path
+          required: true
+          description: From startBattle
+          schema: { type: string, format: uuid }
+        - name: score
+          in: path
+          required: true
+          schema: { type: integer, minimum: 0, example: 1800 }
+      responses:
+        '200':
+          description: Completed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompleteBattleResponse' }
+        '400': { $ref: '#/components/responses/InvalidInput' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/PlayerMismatch' }
+        '404':
+          description: Battle not found
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        '409':
+          description: Already completed with another score
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        '410':
+          description: Battle expired
+          content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+        '503': { $ref: '#/components/responses/Unavailable' }
+
+components:
+  securitySchemes:
+    bearer-jwt:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+
+  parameters:
+    PlayerId:
+      name: playerId
+      in: path
+      required: true
+      description: Must match the token
+      schema: { type: string, pattern: '^[A-Za-z0-9_-]{1,64}$', example: alice }
+
+  responses:
+    InvalidInput:
+      description: Invalid input
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Unauthenticated:
+      description: Missing or invalid token
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    PlayerMismatch:
+      description: Token belongs to another player
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Unavailable:
+      description: A dependency is unavailable
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+
+  schemas:
+    Problem:
+      type: object
+      description: Error
+      properties:
+        type: { type: string, example: about:blank }
+        title: { type: string, example: Too Many Requests }
+        status: { type: integer, example: 429 }
+        detail: { type: string, example: level 3 can be started at most 3 times per day }
+        instance: { type: string, example: /startBattle/alice/levelId/3 }
+        code: { type: string, example: DAILY_LIMIT_REACHED }
+
+    GetPlayerResponse:
+      type: object
+      properties:
+        playerId: { type: string }
+        displayName: { type: string, nullable: true }
+        lastActive: { type: string, format: date-time }
+        levels:
+          type: array
+          items: { $ref: '#/components/schemas/LevelView' }
+        leaderboard: { $ref: '#/components/schemas/LeaderboardView' }
+        news:
+          type: array
+          nullable: true
+          items: { $ref: '#/components/schemas/NewsItem' }
+        degraded:
+          type: array
+          description: Parts that couldn't be loaded
+          items:
+            type: string
+            enum: [config, news, leaderboard.top, leaderboard.player, names]
+          example: [news]
+
+    LevelView:
+      type: object
+      properties:
+        levelId: { type: integer }
+        name: { type: string, nullable: true }
+        startedToday: { type: integer }
+        maxAttemptsPerDay: { type: integer, nullable: true }
+
+    LeaderboardView:
+      type: object
+      properties:
+        day: { type: string, format: date }
+        player:
+          allOf: [ { $ref: '#/components/schemas/RankedEntry' } ]
+          nullable: true
+        around:
+          type: array
+          description: Two above and below
+          nullable: true
+          items: { $ref: '#/components/schemas/RankedEntry' }
+        top:
+          type: array
+          nullable: true
+          items: { $ref: '#/components/schemas/RankedEntry' }
+
+    RankedEntry:
+      type: object
+      properties:
+        playerId: { type: string }
+        position: { type: integer }
+        score: { type: integer, format: int64 }
+        name: { type: string, nullable: true }
+
+    NewsItem:
+      type: object
+      properties:
+        timestamp: { type: string, format: date-time }
+        type: { type: string }
+        message: { type: string }
+
+    StartBattleResponse:
+      type: object
+      properties:
+        battleId: { type: string, format: uuid }
+        levelId: { type: integer }
+        day: { type: string, format: date }
+        startedToday: { type: integer }
+        maxAttemptsPerDay: { type: integer }
+
+    CompleteBattleResponse:
+      type: object
+      properties:
+        battleId: { type: string, format: uuid }
+        day: { type: string, format: date }
+        dailyScore: { type: integer, format: int64 }
+        position: { type: integer, nullable: true }
+        leaderboardUpdate: { type: string, enum: [DONE, PENDING] }

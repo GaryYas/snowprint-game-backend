@@ -27,5 +27,6 @@
         <java.version>21</java.version>
         <resilience4j.version>2.4.0</resilience4j.version>
         <wiremock.version>3.13.2</wiremock.version>
+        <swagger-ui.version>5.35.0</swagger-ui.version>
     </properties>
 </project>

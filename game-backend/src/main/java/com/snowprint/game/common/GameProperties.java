@@ -67,7 +67,8 @@ public record GameProperties(Battle battle, Player player, External external, Ca
      * @param issuer    the expected {@code iss} claim
      * @param audience  the {@code aud} value that marks a token as meant for this API
      * @param jwkSetUri where the provider publishes its public keys (cached; see {@code SecurityConfig})
+     * @param apiDocs   serve the API description and Swagger UI without a token
      */
-    public record Security(boolean enabled, String issuer, String audience, String jwkSetUri) {
+    public record Security(boolean enabled, String issuer, String audience, String jwkSetUri, boolean apiDocs) {
     }
 }
