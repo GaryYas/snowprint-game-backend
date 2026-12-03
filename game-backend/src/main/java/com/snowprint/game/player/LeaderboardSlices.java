@@ -34,12 +34,13 @@ final class LeaderboardSlices {
      */
     static Optional<LeaderboardWindow> window(List<LeaderboardEntry> range, int startPosition, String playerId,
                                               int radius) {
-        List<LeaderboardPosition> all = ranked(range, startPosition);
-        for (int index = 0; index < all.size(); index++) {
-            if (all.get(index).playerId().equals(playerId)) {
+        List<LeaderboardPosition> playerPositions = ranked(range, startPosition);
+        for (int index = 0; index < playerPositions.size(); index++) {
+            if (playerPositions.get(index).playerId().equals(playerId)) {
                 int from = Math.max(0, index - radius);
-                int to = Math.min(all.size(), index + radius + 1);
-                return Optional.of(new LeaderboardWindow(all.get(index), all.subList(from, to)));
+                int to = Math.min(playerPositions.size(), index + radius + 1);
+                return Optional.of(new LeaderboardWindow(playerPositions.get(index),
+                        playerPositions.subList(from, to)));
             }
         }
         return Optional.empty();

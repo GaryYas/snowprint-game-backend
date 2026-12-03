@@ -41,7 +41,7 @@ public class ConfigService {
         this.client = client;
         this.snapshots = snapshots;
         this.deadline = properties.external().callDeadline();
-        this.cache = RefreshingCacheFactory.create("config", properties.caches().config(), KEEP_FOREVER, 1, executor,
+        this.cache = RefreshingCacheFactory.create("config", properties.caches().configTtl(), KEEP_FOREVER, 1, executor,
                 Ticker.systemTicker(), key -> fetchAndSnapshot());
     }
 

@@ -30,6 +30,10 @@ public class ExternalDataCache {
 
     /** Names rarely change, and during a Profile outage an old name is better than none. */
     private static final Duration KEEP_NAMES = Duration.ofHours(24);
+    /** One key: the configured news count. */
+    private static final int NEWS_MAX_SIZE = 1;
+    /** Today's board, plus yesterday's for the moment around midnight when both can be asked for. */
+    private static final int TOP_MAX_SIZE = 2;
 
     private final AsyncLoadingCache<Integer, List<NewsItem>> news;
     private final AsyncLoadingCache<LocalDate, List<LeaderboardEntry>> top;
@@ -43,11 +47,11 @@ public class ExternalDataCache {
         int topSize = properties.player().topSize();
         Ticker ticker = Ticker.systemTicker();
         this.newsCount = properties.player().newsCount();
-        this.news = RefreshingCacheFactory.create("news", caches.news(), caches.maxStale(), 10, executor,
-                ticker, newsClient::fetchLatest);
-        this.top = RefreshingCacheFactory.create("leaderboard.top", caches.top(), caches.maxStale(), 10, executor,
-                ticker, day -> leaderboardClient.fetchRange(1, topSize, day));
-        this.names = RefreshingCacheFactory.create("names", caches.names(), KEEP_NAMES, caches.namesMaxSize(),
+        this.news = RefreshingCacheFactory.create("news", caches.newsTtl(), caches.maxStale(), NEWS_MAX_SIZE,
+                executor, ticker, newsClient::fetchLatest);
+        this.top = RefreshingCacheFactory.create("leaderboard.top", caches.topTtl(), caches.maxStale(), TOP_MAX_SIZE,
+                executor, ticker, day -> leaderboardClient.fetchRange(1, topSize, day));
+        this.names = RefreshingCacheFactory.create("names", caches.namesTtl(), KEEP_NAMES, caches.namesMaxSize(),
                 executor, ticker, profileClient::fetchDisplayName);
     }
 

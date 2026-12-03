@@ -26,7 +26,8 @@ public class LeaderboardScorePublisher {
     }
 
     /**
-     * Sends the player's daily total to the Leaderboard and, if it was accepted, marks it synced.
+     * Sends the player's daily total to the Leaderboard and, if it was accepted, removes it from the
+     * outbox.
      *
      * @param playerId the player
      * @param day      the game day the total belongs to
@@ -43,7 +44,7 @@ public class LeaderboardScorePublisher {
             log.warn("Leaderboard update for {} on {} failed, relay will retry: {}", playerId, day, e.toString());
             return Optional.empty();
         }
-        outbox.markSynced(playerId, day, version);
+        outbox.deleteUpTo(playerId, day, version);
         return Optional.of(position);
     }
 }

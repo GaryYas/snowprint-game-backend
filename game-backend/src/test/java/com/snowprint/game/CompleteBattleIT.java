@@ -48,6 +48,7 @@ class CompleteBattleIT extends IntegrationTest {
         SERVICES.verify(postRequestedFor(urlPathEqualTo("/updateLeaderboardScore/p1/score/420"))
                 .withQueryParam("day", equalTo("2026-11-30"))
                 .withQueryParam("version", equalTo("1")));
+        assertThat(pendingVersions("p1")).isEmpty();          // delivered: removed from the outbox
     }
 
     @Test
@@ -144,7 +145,7 @@ class CompleteBattleIT extends IntegrationTest {
         assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
         assertThat(response.getBody().get("leaderboardUpdate").asText()).isEqualTo("PENDING");
         assertThat(response.getBody().get("position").isNull()).isTrue();
-        assertThat(syncedVersion("p1")).isZero();
+        assertThat(pendingVersions("p1")).containsExactly(1L);
 
         // The Leaderboard recovers; the relay picks the row up once its retry time has come.
         SERVICES.stubFor(post(urlPathMatching("/updateLeaderboardScore/.+")).willReturn(okJson("""
@@ -152,7 +153,7 @@ class CompleteBattleIT extends IntegrationTest {
         clock.advance(Duration.ofSeconds(2));
 
         assertThat(relay.relayDueUpdates()).isEqualTo(1);
-        assertThat(syncedVersion("p1")).isEqualTo(1);
+        assertThat(pendingVersions("p1")).isEmpty();
         SERVICES.verify(moreThanOrExactly(2), postRequestedFor(urlPathEqualTo("/updateLeaderboardScore/p1/score/700"))
                 .withQueryParam("version", equalTo("1")));
     }
@@ -183,8 +184,36 @@ class CompleteBattleIT extends IntegrationTest {
                 .isZero();
     }
 
-    private long syncedVersion(String playerId) {
-        return jdbc.sql("SELECT synced_version FROM leaderboard_sync WHERE player_id = :p")
-                .param("p", playerId).query(Long.class).single();
+    @Test
+    void deliveringAnOlderVersionKeepsANewerOnePending() {
+        createPlayer("p1");
+        outbox.upsertPending("p1", LocalDate.of(2026, 11, 30), 300, 1, NOON);
+        outbox.upsertPending("p1", LocalDate.of(2026, 11, 30), 450, 2, NOON);   // newer total arrives
+
+        outbox.deleteUpTo("p1", LocalDate.of(2026, 11, 30), 1);                 // version 1 delivered late
+
+        assertThat(pendingVersions("p1")).containsExactly(2L);
+    }
+
+    @Test
+    void theRelayAbandonsAndRemovesUpdatesOfDaysPastItsWindow() {
+        // The clock is at 2026-11-30 12:00 and give-up-after is 2 days: 2026-11-27 ended on 11-28
+        // 00:00, so its window closed on 11-30 00:00; 2026-11-28's is still open.
+        createPlayer("p1");
+        createPlayer("p2");
+        outbox.upsertPending("p1", LocalDate.of(2026, 11, 27), 300, 1, NOON.minus(Duration.ofMinutes(1)));
+        outbox.upsertPending("p2", LocalDate.of(2026, 11, 28), 500, 1, NOON.minus(Duration.ofMinutes(1)));
+        SERVICES.stubFor(post(urlPathMatching("/updateLeaderboardScore/.+")).willReturn(serviceUnavailable()));
+
+        assertThat(relay.relayDueUpdates()).isZero();
+
+        assertThat(pendingVersions("p1")).isEmpty();                            // given up and removed
+        assertThat(pendingVersions("p2")).containsExactly(1L);                  // failed, retried later
+        SERVICES.verify(0, postRequestedFor(urlPathEqualTo("/updateLeaderboardScore/p1/score/300")));
+    }
+
+    private List<Long> pendingVersions(String playerId) {
+        return jdbc.sql("SELECT version FROM leaderboard_sync WHERE player_id = :p")
+                .param("p", playerId).query(Long.class).list();
     }
 }

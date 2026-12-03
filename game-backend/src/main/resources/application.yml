@@ -58,10 +58,10 @@ game:
   caches:
     # Age after which other services' data is reloaded in the background (the old value is served
     # meanwhile). 0 disables a cache (always call the service). Assumptions are documented in the README.
-    config: 10s
-    news: 2s
-    top: 1s
-    names: 60s
+    config-ttl: 10s
+    news-ttl: 2s
+    top-ttl: 1s
+    names-ttl: 60s
     max-stale: 10m       # keep the last known value this long while a service is down (names: 24 h; config: no limit)
     names-max-size: 100000
   sync:
@@ -71,8 +71,6 @@ game:
     claim-timeout: 30s
     max-backoff: 5m
     give-up-after: 2d
-    cleanup-interval: 1h
-    cleanup-batch-size: 10000
   security:
     enabled: ${SECURITY_ENABLED:true}
     issuer: snowprint-mock-auth

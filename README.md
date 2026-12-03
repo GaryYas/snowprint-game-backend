@@ -140,7 +140,7 @@ controller through its service to its SQL.
 |---|---|
 | `battle` | `startBattle`, `completeBattle`: controller, service, transactions (`BattleTransactions`), atomic SQL |
 | `player` | `getPlayer`: controller, aggregation of our data and the other services, player SQL |
-| `leaderboard` | Leaderboard client; delivery of daily totals: `LeaderboardScorePublisher` (right after commit), `LeaderboardOutboxRepository` and `LeaderboardOutboxRelay` (background retries), `LeaderboardOutboxCleanup` (deletes finished rows of old days) |
+| `leaderboard` | Leaderboard client; delivery of daily totals: `LeaderboardScorePublisher` (right after commit), `LeaderboardOutboxRepository` and `LeaderboardOutboxRelay` (background retries) |
 | `config` | Config client, in-memory config with its Postgres snapshot |
 | `cache` | `RefreshingCacheFactory` (Caffeine caches with the freshness rules) and the caches for news, top list and names |
 | `external` | News and Profile clients, `ResilientCaller` (timeouts, bulkhead, circuit breaker, retry), the shared HTTP client |
@@ -156,7 +156,7 @@ controller through its service to its SQL.
 | `daily_level_starts` | Starts per player, level and UTC day (the daily limit) |
 | `battle` | `STARTED` / `COMPLETED`, score, the day it belongs to, the level's max score, optional idempotency key |
 | `daily_score` | Total per player and day, plus a `version` that increases with every change |
-| `leaderboard_sync` | Outbox: per player and day, the latest total and how far it has been delivered (`synced_version`) |
+| `leaderboard_sync` | Outbox: per player and day, the latest total not yet delivered; deleted once delivered or abandoned |
 | `config_snapshot` | Last good config, used if the Config service is down after a restart |
 
 ---
@@ -182,7 +182,19 @@ UPDATE battle SET status = 'COMPLETED', score = :score, completed_at = :now
 WHERE id = :id AND player_id = :p AND status = 'STARTED' AND started_at > :startedAfter
   AND :score <= max_score
 RETURNING day;
+
+-- player: created on first contact, last_active moved forward at most every 30 s
+INSERT INTO player (id, created_at, last_active) VALUES (:id, :now, :now)
+ON CONFLICT (id) DO UPDATE SET last_active = EXCLUDED.last_active
+WHERE player.last_active < :threshold;            -- threshold = now − 30 s
 ```
+
+The player upsert runs at the start of every endpoint. As one statement, two first requests for a
+new player can't both insert it (the second waits for the row lock and takes the update branch);
+`EXCLUDED` is the row from `VALUES` that conflicted, so its `last_active` is `:now`. The `WHERE`
+compares with `now − 30 s` (`game.player.last-active-throttle`), not `now`: a player refreshing
+often causes at most one row update every 30 s instead of one per request, and `lastActive` is at
+most 30 s behind.
 
 **Data access is plain SQL through Spring's `JdbcClient`, without an ORM.** Almost every write
 here must be an atomic insert-or-update (`ON CONFLICT`) or a conditional update, which an ORM
@@ -209,12 +221,11 @@ so the position always includes the score just sent). If that call fails, the re
 lost between our database and the Leaderboard. Updates still undelivered 2 days after their day
 ended are abandoned with an error log and a metric.
 
-A delivered row is marked (`synced_version`), not deleted: "pending" simply means
-`synced_version < version`, so a newer total written while an older one is being delivered can
-never be lost. An hourly cleanup (`game.sync.cleanup-interval`) deletes the delivered and abandoned
-rows of days whose relay window is over (`give-up-after` after the day ended), in batches of
-`cleanup-batch-size` rows, so the table holds only the last few days. Rows still waiting for
-delivery are never deleted.
+A row exists only while its total is undelivered. Once the Leaderboard accepts a version (from
+the request or the relay), the row is deleted, but only if it still holds that version or an
+older one: a newer total written meanwhile stays and is delivered next. An abandoned row is
+deleted too; the error log names the player, day, total and version, so nothing is lost silently.
+The table therefore holds only pending rows and needs no separate cleanup job.
 
 ### 3. A battle belongs to the day it started
 
@@ -356,6 +367,22 @@ Leaderboard's clock has already passed midnight (or hasn't yet).
 
 **Battle endpoints use `POST`**, because they change state.
 
+**Config: the format of `getConfig`.** The task only says it "returns one json containing levels, max
+attempts per day, etc". We assume one entry per level; `maxAttemptsPerDay` is per level, because
+`startBattle` enforces "a daily maximum number of battles allowed per level". `maxScore` is our
+addition (the "etc"), so `completeBattle` can reject impossible scores:
+
+```json
+{ "levels": [ { "id": 1, "name": "Frozen Outpost", "maxAttemptsPerDay": 5, "maxScore": 1000 } ] }
+```
+
+A config without levels, with duplicate level ids, a level without a name or with a negative limit is
+refused, and the last good config stays in use.
+
+**getPlayer: `levels[].maxAttemptsPerDay` is added.** The task asks for the level id, name and
+today's starts; the daily limit is returned too, so a client can show "1 of 3". `maxScore` is not
+returned (it is stored with each battle when it starts).
+
 All other APIs are used unchanged. Improvements that would help further are listed under next
 steps.
 
@@ -368,8 +395,10 @@ steps.
 | The game day is the UTC calendar day | Daily limits, daily totals, daily leaderboard |
 | A few seconds of staleness is acceptable for config, top 10, news and names (exact values in the table above) | Caches; set a TTL to `0` to disable |
 | `maxScore` per level comes from the config | Score validation |
+| A battle must be completed within 1 hour of its start (not stated in the task). Configurable with `game.battle.max-duration`; keep it well below the relay's `game.sync.give-up-after` (2 days) | `completeBattle` answers `410 BATTLE_EXPIRED` after it, so old days' totals and leaderboards stop changing |
 | Players log in with an identity provider that issues JWTs (RS256, `sub` = playerId, `aud` = `snowprint-game-api`) and publishes its public keys as a JWK set; the mock issues tokens to anyone | Security; the token's `sub` must match the URL's `playerId` |
 | Ties on the leaderboard are ordered by player id (mock) | Ranking |
+| Calls from the backend to the Leaderboard, Profile, News and Config services need no API key or token: they run on an internal network, and the task describes them without authentication | Outgoing calls carry no credentials; the mocks accept any request (see next steps) |
 
 ---
 
@@ -384,7 +413,8 @@ steps.
   day; an expired battle → `410` (fixed, movable clock).
 - **Failures:** Leaderboard down → `PENDING`, then the relay delivers once it recovers; slow News →
   `getPlayer` stays fast and reports `degraded`; Config down after a restart → the snapshot is
-  used; the outbox cleanup deletes only finished rows of old days, never pending ones.
+  used; a delivered update is removed from the outbox but a newer pending one stays; updates of
+  days past the relay window are abandoned and removed without being sent.
 - **Security:** no token, or one that is expired, badly signed, from another issuer, for another
   API, without a subject or without an expiry → `401`; another player's token → `403` on every
   endpoint, and nothing is written; an unknown route with a valid token → `403`; a hanging key
@@ -481,17 +511,50 @@ Metrics (incl. circuit-breaker states and relay counters): `GET /actuator/metric
 
 ## Next steps for production
 
+- Service-to-service authentication: the backend calls the other services with its own access token
+  instead of none, e.g. a service account (a Kubernetes service-account token or a cloud managed
+  identity) or OAuth 2.0 client credentials, scoped to what it needs (e.g. update leaderboard scores),
+  sent as `Authorization: Bearer …` by one interceptor on all outgoing clients. Forwarding the player's
+  token would not fit: the relay has no player request, and that token is meant for this API only.
 - A real identity provider instead of the mock token issuer, and per-client rate limiting at the
   gateway.
-- Postgres with a replica and automatic failover; partition `battle` and the daily tables by day,
-  with retention (`leaderboard_sync` is already cleaned up; how long to keep battles and daily
-  scores is a business decision).
+- Postgres with a replica and automatic failover.
+- Data retention for the tables that grow every day (see below).
 - Change events from Config/Profile/News to invalidate caches immediately instead of TTLs.
 - API improvements: a batch display-name call (one call instead of ~15 per `getPlayer`) and a
   "players around me" leaderboard query.
 - Dashboards and alerts: latency per endpoint, circuit-breaker state, relay backlog and abandoned
   updates.
 - Load tests on production-like hardware, with the backend and Postgres scaled independently.
+
+### Data retention
+
+Nothing is deleted today except `leaderboard_sync` rows, which are removed once delivered or
+abandoned. Queries stay fast as the tables grow (all are key or index lookups); the cost shows
+up after months as disk, index size, vacuum and backup time. Not built yet on purpose: how long to
+keep the data is a product/legal decision, and where the deletion runs depends on the platform.
+
+| Table | Grows with | The game needs it for | Removable after (minimum) |
+|---|---|---|---|
+| `battle` | every battle (the largest table) | open battles until completed or expired (`max-duration`, 1 h); replays of a repeated `startBattle`/`completeBattle` | 1 day; longer for support, anti-cheat or analytics |
+| `daily_level_starts` | player × level × day played | the daily limit, today only | 1 day |
+| `daily_score` | player × day played | today's total; the relay may re-send it within `give-up-after` | `give-up-after` + 1 day; longer as score history |
+| `player`, `config_snapshot` | players / fixed | identity, `lastActive` / config fallback | not time-based (deleting players is account deletion) |
+
+How, in two stages:
+1. **Batch deletes** — `DELETE … WHERE id IN (SELECT … WHERE day < :cutoff LIMIT 10000)`, repeated
+   until a batch is smaller, spread over the day. Needs an index on `day` per table and autovacuum
+   tuned for `battle`; deleted space is reused, so tables stop growing at about retention × daily
+   volume. Retention per table as settings, off unless set, with the minimums above enforced.
+2. **Daily partitions** for `battle` and the daily tables once volume makes the deletes' WAL and
+   vacuum load noticeable: removing a day becomes an instant `DROP` of its partition (e.g. with
+   `pg_partman`). Needs `day` in the primary keys and the idempotency constraint.
+
+Where it runs: the service that owns the schema owns its data's lifecycle, so not a separate
+service with its own code writing to these tables. Either the backend's own code started as a
+separate scheduled job (e.g. the same image with a retention profile as a Kubernetes CronJob, off
+the request path and run once, not on every instance), or the SQL scheduled in the database
+(`pg_cron`, `pg_partman`) if the managed Postgres supports it.
 
 ## Project layout
 

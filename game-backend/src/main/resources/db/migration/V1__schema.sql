@@ -41,20 +41,18 @@ CREATE TABLE daily_score (
 );
 
 -- Outbox-style "to do" for the Leaderboard: the latest total per player and day that still
--- has to be delivered. Written in the same transaction as daily_score.
+-- has to be delivered. Written in the same transaction as daily_score; deleted once delivered
+-- or given up on, so it holds only pending rows.
 CREATE TABLE leaderboard_sync (
     player_id       TEXT        NOT NULL REFERENCES player (id),
     day             DATE        NOT NULL,
     total           BIGINT      NOT NULL,
     version         BIGINT      NOT NULL,
-    synced_version  BIGINT      NOT NULL DEFAULT 0,
     attempts        INT         NOT NULL DEFAULT 0,
     next_attempt_at TIMESTAMPTZ NOT NULL,
-    abandoned_at    TIMESTAMPTZ,
     PRIMARY KEY (player_id, day)
 );
-CREATE INDEX leaderboard_sync_pending_idx ON leaderboard_sync (next_attempt_at)
-    WHERE synced_version < version AND abandoned_at IS NULL;
+CREATE INDEX leaderboard_sync_due_idx ON leaderboard_sync (next_attempt_at);
 
 -- Last good config from the Config service, so a restart during a Config outage still works.
 CREATE TABLE config_snapshot (

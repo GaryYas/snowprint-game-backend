@@ -21,7 +21,8 @@ import io.micrometer.core.instrument.MeterRegistry;
  * Background retry of leaderboard updates that the request couldn't deliver. Runs on every
  * instance; {@code SKIP LOCKED} claims keep them from sending the same row, and the version
  * makes a duplicate send harmless anyway. Backoff doubles per attempt up to {@code maxBackoff};
- * updates for days older than {@code giveUpAfter} are abandoned with an error log and a metric.
+ * updates for days older than {@code giveUpAfter} are abandoned: logged as an error with the lost
+ * total, counted in a metric and removed from the outbox.
  */
 @Component
 public class LeaderboardOutboxRelay {
@@ -65,8 +66,9 @@ public class LeaderboardOutboxRelay {
     }
 
     /**
-     * Delivers one batch of due leaderboard updates. Updates for days that are too old are
-     * abandoned; updates that fail again get a retry with backoff.
+     * Delivers one batch of due leaderboard updates. Delivered updates are removed from the outbox;
+     * updates for days that are too old are abandoned (error log, metric, removed); updates that
+     * fail again get a retry with backoff.
      *
      * @return how many updates were delivered
      */
@@ -77,7 +79,7 @@ public class LeaderboardOutboxRelay {
             if (GameDay.endOf(pending.day()).plus(settings.giveUpAfter()).isBefore(now)) {
                 log.error("Abandoning leaderboard update for {} on {} (total {}, version {}) after {} attempts",
                         pending.playerId(), pending.day(), pending.total(), pending.version(), pending.attempts());
-                outbox.abandon(pending.playerId(), pending.day(), pending.version(), now);
+                outbox.deleteUpTo(pending.playerId(), pending.day(), pending.version());
                 abandoned.increment();
             } else if (publisher.deliverDailyTotal(pending.playerId(), pending.day(), pending.total(),
                     pending.version()).isPresent()) {
