@@ -13,6 +13,25 @@ which are mocked. Focus: **reliability and performance at thousands of requests 
 - **Fast and horizontally scalable:** stateless instances, short transactions, parallel calls on
   virtual threads, small in-memory caches for global data.
 
+**How it's built.** The service is written in plain, readable blocking style and made concurrent
+with **asynchronous composition on virtual threads** (Java 21):
+- Every request runs on its own virtual thread, so waiting on Postgres or another service costs
+  almost nothing: thousands of requests can be in flight without tuning thread pools and without
+  reactive code.
+- `getPlayer` fans out with `CompletableFuture`: config, news, the top 10, the player's own
+  position and display names are fetched **in parallel**, each on its own virtual thread, under one
+  500 ms deadline; a slow or failing part is left out instead of delaying the whole response.
+- Slow work is kept off the request path: caches reload in the background, and scores reach the
+  Leaderboard asynchronously through a transactional outbox and a relay.
+
+**Load-tested and monitored.** k6 load tests at ~1,300 requests/s against two instances (all on
+one laptop) ran with 0 errors and p99 under 30 ms once warm (see [Load test](#load-test)), and were
+watched live in **Grafana** (Prometheus metrics: latency per endpoint, errors, database pool,
+circuit breakers, outbox relay; see [Monitoring](#monitoring-optional)).
+
+**Try it in the browser.** For convenience the API is described in OpenAPI and can be called from
+Swagger UI at `http://localhost:8080/swagger-ui.html` (see [API](#api)).
+
 ---
 
 ## Quick start
