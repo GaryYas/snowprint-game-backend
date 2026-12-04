@@ -26,6 +26,11 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- Metrics in Prometheus format at /actuator/prometheus (scraped by the optional monitoring stack). -->
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
+        </dependency>
         <!-- Swagger UI for the hand-written API description (static/openapi.yaml, static/swagger-ui.html);
              the locator lets the page load the webjar without its version in the URL. -->
         <dependency>

@@ -122,15 +122,23 @@ RFC 9457 problem details with a stable `code`, never stack traces:
 ## Architecture
 
 ```text
-client ──► nginx :8080 ──┬──► game-backend-1 ─┐        (stateless; any request, any instance;
-                         │                    │         JWT checked locally on every request)
-                         └──► game-backend-2 ─┤
-                                              ├──► Postgres            our data: source of truth
+client ──► nginx :8080 ──┬──► game-backend-1 ─┐   stateless: any request, any instance;
+                         └──► game-backend-2 ─┤   JWT checked locally; each instance has its own caches
                                               │
-                                              └──► mock-services :8081  Leaderboard, Profile,
-                                                   (called with timeouts, bulkheads,   News, Config,
-                                                    circuit breakers; global data      token issuer
-                                                    cached in memory)                  (JWKS)
+                                              ├──► Postgres                       our data, source of truth (not cached)
+                                              │
+                                              │    in-memory cache (per instance)   service (mock-services :8081)
+                                              ├──► [ 10 s, last value kept* ] ───► Config
+                                              ├──► [  2 s ]                   ───► News
+                                              ├──► [ 60 s, kept 24 h ]        ───► Profile (display names)
+                                              ├──► [  1 s, top 10 only ]      ───► Leaderboard (own position and
+                                              │                                    score updates: never cached)
+                                              └──► [ 5 min, kept 24 h ]       ───► token issuer (JWKS public keys)
+
+[ n s ]  reloaded in the background after n s; if that fails, the last value is served (up to 10 min,
+         or as stated)
+*        config: kept until a newer one loads; after a restart without Config, the Postgres snapshot
+Calls to Config, News, Profile, Leaderboard: timeouts, bulkhead, circuit breaker, retry.
 ```
 
 Packages are organised by feature: open one package and the whole endpoint is there, from its
@@ -474,40 +482,40 @@ curl -X PUT 'localhost:8081/admin/faults/leaderboard?failureRate=1'
 curl -X PUT 'localhost:8081/admin/faults/leaderboard?failureRate=0'   # the relay catches up
 ```
 
-Metrics (incl. circuit-breaker states and relay counters): `GET /actuator/metrics`.
+## Monitoring (optional)
+
+```bash
+docker compose --profile monitoring up --build     # adds Prometheus (:9090) and Grafana (:3000)
+```
+
+Open `http://localhost:3000` (no login, local only). Prometheus scrapes `/actuator/prometheus` on
+each backend every 5 s (directly, not through nginx, so both instances are counted). The
+provisioned "Game backend" dashboard shows, over time: requests/s, p95 latency and responses by
+status per endpoint; WARN/ERROR log lines; database connections (active, idle, waiting); the
+relay's delivered/failed/abandoned rows; circuit breakers that are open or half-open; calls to each
+service (successful, failed, rejected); free bulkhead slots; JVM heap. Run the load test while it
+is open to watch e.g. a cold start. Without the profile nothing changes; single metrics are also at
+`GET /actuator/metrics/<name>`. Grafana's community dashboards (e.g. "JVM (Micrometer)") can be
+imported by ID for more JVM detail.
 
 ---
 
 ## Security
 
-- **JWT authentication.** Players get an access token from an identity provider (here the mock
-  token issuer: `POST /auth/token/{playerId}`, public keys at `/.well-known/jwks.json`). The backend
-  is an OAuth2 resource server: it checks every token's signature (RS256), issuer, expiry and
-  audience (`aud` must be `snowprint-game-api`, so a token the same provider issued for another
-  service is refused), and **the token's subject must equal the `playerId` in the URL**, so a
-  player can only act as themselves (`401 UNAUTHENTICATED` / `403 PLAYER_MISMATCH`).
-- **Allowlist:** only the three game routes, the health/metrics endpoints and the API docs are reachable; any
-  other route is refused even with a valid token (`403 ACCESS_DENIED`), so a new endpoint stays
-  closed until it gets its own rule.
-- **No call to the identity provider per request:** the public keys are cached (5 minutes,
-  refreshed in the background shortly before they expire, and fetched again when a token names an
-  unknown key, e.g. after key rotation) and fetched with the same connect/read timeouts as every
-  other external call, so a slow provider can't hold requests. Verifying a signature takes about
-  0.04 ms. If the provider is unreachable, the last fetched keys stay in use for up to 24 hours;
-  only if no keys could ever be loaded are requests refused with `503 AUTH_UNAVAILABLE`.
-- Stateless: no sessions or cookies, so no CSRF protection is needed. Health and metrics stay open;
-  in production they belong on a separate, internal management port.
-- `game.security.enabled=false` (env `SECURITY_ENABLED=false`) switches authentication off, e.g.
-  for a local load test without tokens.
-- Rate limiting per client belongs at the API gateway in production (it would also throttle a
-  load test from one IP).
-- Input validation on all ids, numbers and headers; only parameterized SQL; uniform error
-  responses without internals.
-- Containers run as a non-root user; credentials come from environment variables (the values in
-  `docker-compose.yml` are local-demo only). Compose publishes the mocks (which hand out trusted
-  tokens to anyone) and Postgres on `127.0.0.1` only; only nginx is reachable from the network.
-- Score plausibility: range-checked against the level's maximum. Real anti-cheat (server-side
-  scoring, minimum battle durations) is a next step.
+- **JWT on every request.** The backend is an OAuth2 resource server: it checks each token's
+  signature (RS256), issuer, expiry and audience (`snowprint-game-api`), and **the token's subject
+  must equal the `playerId` in the URL**, so players can only act as themselves (`401` / `403
+  PLAYER_MISMATCH`). Tokens come from the mock issuer (`POST /auth/token/{playerId}`).
+- **Allowlist:** only the game routes, health/metrics and the API docs are reachable; anything else
+  is `403`, so a new endpoint stays closed until it gets a rule.
+- **No identity-provider call per request:** the public keys are cached (5 min, refreshed in the
+  background, refetched for an unknown key after rotation). If the provider is down, the last keys
+  stay in use for 24 h; only if none were ever loaded is the answer `503 AUTH_UNAVAILABLE`.
+- Stateless (no sessions, so no CSRF); input validated; parameterized SQL only; errors without
+  internals; containers run as non-root; mocks and Postgres published on `127.0.0.1` only.
+- `SECURITY_ENABLED=false` switches authentication off (e.g. a load test without tokens).
+- Production: rate limiting at the gateway, `/actuator` on an internal port, real anti-cheat
+  (scores are only range-checked against the level's maximum).
 
 ## Next steps for production
 
@@ -523,8 +531,9 @@ Metrics (incl. circuit-breaker states and relay counters): `GET /actuator/metric
 - Change events from Config/Profile/News to invalidate caches immediately instead of TTLs.
 - API improvements: a batch display-name call (one call instead of ~15 per `getPlayer`) and a
   "players around me" leaderboard query.
-- Dashboards and alerts: latency per endpoint, circuit-breaker state, relay backlog and abandoned
-  updates.
+- Production monitoring: alerts (e.g. abandoned updates, open circuit breakers, connection waits,
+  p99 latency), and `/actuator` on a separate management port that the public load balancer
+  doesn't route (today nginx forwards it, which is fine only locally).
 - Load tests on production-like hardware, with the backend and Postgres scaled independently.
 
 ### Data retention
@@ -564,5 +573,6 @@ mock-services/    Leaderboard, Profile, News, Config mocks with injectable laten
                   and a mock token issuer (JWTs + JWKS)
 nginx/            load balancer config for the two backend instances
 load-test/        k6 script
+monitoring/       optional Prometheus + Grafana config and dashboard (compose profile `monitoring`)
 docker-compose.yml
 ```

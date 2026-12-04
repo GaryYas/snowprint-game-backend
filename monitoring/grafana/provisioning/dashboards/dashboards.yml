@@ -1,0 +1,5 @@
+apiVersion: 1
+providers:
+  - name: game-backend
+    options:
+      path: /var/lib/grafana/dashboards
