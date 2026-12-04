@@ -1,0 +1,67 @@
+name: snowprint
+
+# Two identical, stateless backend instances behind nginx: all state lives in Postgres,
+# so any request can go to any instance.
+x-game-backend: &game-backend
+  build:
+    context: .
+    dockerfile: game-backend/Dockerfile
+  image: snowprint/game-backend:local
+  environment:
+    DB_URL: jdbc:postgresql://postgres:5432/game
+    DB_USER: game
+    DB_PASSWORD: game          # local demo only; in production from a secret store
+    DB_POOL_SIZE: "40"
+    MOCKS_URL: http://mock-services:8081
+    AUTH_URL: http://mock-services:8081     # identity provider: public keys for JWT checks
+  depends_on:
+    postgres:
+      condition: service_healthy
+    mock-services:
+      condition: service_started
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: game
+      POSTGRES_USER: game
+      POSTGRES_PASSWORD: game
+    command: ["postgres", "-c", "max_connections=200"]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U game -d game"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    ports:
+      - "127.0.0.1:5432:5432"   # this machine only: demo credentials
+
+  mock-services:
+    build:
+      context: .
+      dockerfile: mock-services/Dockerfile
+    image: snowprint/mock-services:local
+    ports:
+      # This machine only: the mock token issuer gives a trusted token to anyone who asks, and the
+      # fault endpoints change the mocks' behaviour. Backends and k6 use the internal network.
+      - "127.0.0.1:8081:8081"
+    restart: unless-stopped
+
+  game-backend-1: *game-backend
+  game-backend-2: *game-backend
+
+  nginx:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      - game-backend-1
+      - game-backend-2
+
+volumes:
+  pgdata:

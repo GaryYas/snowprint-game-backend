@@ -1,0 +1,34 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: mock-services
+  threads:
+    virtual:
+      enabled: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+mock:
+  # Mock identity provider: issues RS256 JWTs (sub = playerId) and publishes the public key.
+  auth:
+    issuer: snowprint-mock-auth
+    audience: snowprint-game-api
+    token-ttl: 1h
+  # Injected latency (ms) and failure rate (0..1) per service; change at runtime with
+  # PUT /admin/faults/{service}?latencyMs=..&failureRate=..
+  faults:
+    leaderboard: { latency-ms: 5, failure-rate: 0 }
+    profile: { latency-ms: 5, failure-rate: 0 }
+    news: { latency-ms: 5, failure-rate: 0 }
+    config: { latency-ms: 5, failure-rate: 0 }
+  levels:
+    - { id: 1, name: "Frozen Outpost", max-attempts-per-day: 5, max-score: 1000 }
+    - { id: 2, name: "Ember Caves", max-attempts-per-day: 5, max-score: 1500 }
+    - { id: 3, name: "Storm Peak", max-attempts-per-day: 3, max-score: 2500 }
+    - { id: 4, name: "Abyssal Gate", max-attempts-per-day: 2, max-score: 5000 }

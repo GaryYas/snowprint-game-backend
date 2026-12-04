@@ -1,0 +1,79 @@
+server:
+  port: 8080
+  shutdown: graceful   # finish in-flight requests on stop / rolling restart
+
+spring:
+  application:
+    name: game-backend
+  threads:
+    virtual:
+      enabled: true    # one cheap virtual thread per request; external calls block cheaply
+  lifecycle:
+    timeout-per-shutdown-phase: 20s
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/game}
+    username: ${DB_USER:game}
+    password: ${DB_PASSWORD:game}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:40}
+      connection-timeout: 1000                       # fail fast instead of queueing 30 s for a connection
+      connection-init-sql: SET statement_timeout = 2000  # no query (or lock wait) holds a connection longer
+  flyway:
+    enabled: true      # on a connection of its own, without the pool's statement timeout (MigrationConfig)
+
+logging:
+  level:
+    # Caffeine logs every failed background refresh with a stack trace; during an outage that
+    # floods the log. RefreshingCacheFactory logs one line per cache per minute instead.
+    com.github.benmanes.caffeine: error
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, metrics
+  endpoint:
+    health:
+      probes:
+        enabled: true
+
+game:
+  battle:
+    max-duration: 1h
+  player:
+    last-active-throttle: 30s
+    deadline: 500ms
+    news-count: 5
+    top-size: 10
+    around-radius: 2
+  external:
+    leaderboard-url: ${LEADERBOARD_URL:${MOCKS_URL:http://localhost:8081}}
+    profile-url: ${PROFILE_URL:${MOCKS_URL:http://localhost:8081}}
+    news-url: ${NEWS_URL:${MOCKS_URL:http://localhost:8081}}
+    config-url: ${CONFIG_URL:${MOCKS_URL:http://localhost:8081}}
+    connect-timeout: 200ms
+    read-timeout: 300ms
+    call-deadline: 400ms
+    bulkhead-max-concurrent: 200
+  caches:
+    # Age after which other services' data is reloaded in the background (the old value is served
+    # meanwhile). 0 disables a cache (always call the service). Assumptions are documented in the README.
+    config-ttl: 10s
+    news-ttl: 2s
+    top-ttl: 1s
+    names-ttl: 60s
+    max-stale: 10m       # keep the last known value this long while a service is down (names: 24 h; config: no limit)
+    names-max-size: 100000
+  sync:
+    relay-enabled: true
+    relay-interval: 1s
+    batch-size: 100
+    claim-timeout: 30s
+    max-backoff: 5m
+    give-up-after: 2d
+  security:
+    enabled: ${SECURITY_ENABLED:true}
+    issuer: snowprint-mock-auth
+    audience: snowprint-game-api
+    jwk-set-uri: ${AUTH_URL:${MOCKS_URL:http://localhost:8081}}/.well-known/jwks.json
+    api-docs: ${API_DOCS_ENABLED:true}   # /openapi.yaml and /swagger-ui.html; false where they shouldn't be public

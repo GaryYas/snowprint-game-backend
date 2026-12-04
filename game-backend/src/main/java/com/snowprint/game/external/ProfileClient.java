@@ -1,0 +1,39 @@
+package com.snowprint.game.external;
+
+import java.util.Optional;
+
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.RestClient;
+
+import com.snowprint.game.common.GameProperties;
+
+/** PlayerProfile Service, used as given. */
+@Component
+public class ProfileClient {
+
+    private record DisplayName(String playerId, String displayName) {
+    }
+
+    private final RestClient rest;
+    private final ResilientCaller caller;
+
+    ProfileClient(RestClient.Builder builder, GameProperties properties, ResilientCaller caller) {
+        this.rest = builder.baseUrl(properties.external().profileUrl()).build();
+        this.caller = caller;
+    }
+
+    /**
+     * Fetches a player's display name from the PlayerProfile service.
+     *
+     * @param playerId the player
+     * @return the display name, or empty if the service returned none
+     * @throws RuntimeException if the call failed, timed out or was rejected by the bulkhead or circuit breaker
+     */
+    public Optional<String> fetchDisplayName(String playerId) {
+        DisplayName name = caller.call("profile", () -> rest.get()
+                .uri("/getPlayerDisplayName/{playerId}", playerId)
+                .retrieve()
+                .body(DisplayName.class));
+        return Optional.ofNullable(name).map(DisplayName::displayName);
+    }
+}
