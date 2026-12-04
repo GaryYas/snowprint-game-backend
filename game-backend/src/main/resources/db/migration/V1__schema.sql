@@ -15,11 +15,14 @@ CREATE TABLE daily_level_starts (
     PRIMARY KEY (player_id, level_id, day)
 );
 
--- One row per battle. A battle belongs to the UTC day it was started.
+-- One row per battle. A battle belongs to the UTC day it was started. max_score is the level's
+-- maximum, fixed when the battle starts: completing a battle doesn't need the Config service,
+-- and a level changed mid-battle can't change the rules of a running battle.
 CREATE TABLE battle (
     id              UUID        PRIMARY KEY,
     player_id       TEXT        NOT NULL REFERENCES player (id),
     level_id        INT         NOT NULL,
+    max_score       INT         NOT NULL,
     day             DATE        NOT NULL,
     status          TEXT        NOT NULL CHECK (status IN ('STARTED', 'COMPLETED')),
     score           INT,
